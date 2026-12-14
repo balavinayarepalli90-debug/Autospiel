@@ -152,12 +152,21 @@ export class TrackBuilder {
       metalness: 0.35,
     });
 
-    const road = new Mesh(buildRibbon(this.curve, TRACK.roadHalfWidth, segs, 0.05, 0.04), roadMat);
+    const road = new Mesh(
+      buildRibbon(this.curve, TRACK.roadHalfWidth, segs, TRACK.roadSurfaceOffset, TRACK.roadCamber),
+      roadMat,
+    );
     road.receiveShadow = true;
     this.group.add(road);
 
     const shoulder = new Mesh(
-      buildRibbon(this.curve, TRACK.roadHalfWidth + TRACK.shoulderWidth, segs, 0.02, 0.015),
+      buildRibbon(
+        this.curve,
+        TRACK.roadHalfWidth + TRACK.shoulderWidth,
+        segs,
+        TRACK.shoulderSurfaceOffset,
+        TRACK.shoulderCamber,
+      ),
       shoulderMat,
     );
     shoulder.receiveShadow = true;

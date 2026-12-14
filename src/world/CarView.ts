@@ -13,14 +13,18 @@ import { VEHICLE } from '../physics/vehicleConfig';
 /**
  * Procedural placeholder hero car (Phase 0–3).
  * Phase 4 swaps body/wheels via GLTFLoader — not used yet.
+ * Body pitch & roll from weight transfer are applied strictly to `this.body` (not the wheels).
  */
 export class CarView {
   readonly root = new Group();
-  private readonly body = new Group();
+  readonly body = new Group();
   private readonly wheels: Object3D[] = [];
   private readonly brakeLights: Mesh[] = [];
 
   constructor() {
+    // YXZ order: heading yaw first, then hill slope pitch cleanly around car lateral axis
+    this.root.rotation.order = 'YXZ';
+
     const paint = new MeshPhysicalMaterial({
       color: 0xb85a32,
       metalness: 0.72,
@@ -80,16 +84,25 @@ export class CarView {
 
     this.root.add(this.body);
 
-    const wheelGeo = new CylinderGeometry(0.33, 0.33, 0.24, 16);
+    const r = VEHICLE.wheelRadius;
+    const a = VEHICLE.cgToFrontAxle;
+    const b = VEHICLE.wheelBase - a;
+    const halfTrack = VEHICLE.trackWidth * 0.5;
+
+    const wheelGeo = new CylinderGeometry(r, r, 0.24, 16);
     wheelGeo.rotateZ(Math.PI / 2);
+
+    // Wheel order matches physics [FL, FR, RL, RR] (local +X is left, +Z is forward)
     const positions: [number, number, number][] = [
-      [-VEHICLE.trackWidth * 0.5, 0.33, VEHICLE.wheelBase * 0.5],
-      [VEHICLE.trackWidth * 0.5, 0.33, VEHICLE.wheelBase * 0.5],
-      [-VEHICLE.trackWidth * 0.5, 0.33, -VEHICLE.wheelBase * 0.5],
-      [VEHICLE.trackWidth * 0.5, 0.33, -VEHICLE.wheelBase * 0.5],
+      [halfTrack, r, a],
+      [-halfTrack, r, a],
+      [halfTrack, r, -b],
+      [-halfTrack, r, -b],
     ];
     for (const [x, y, z] of positions) {
       const w = new Mesh(wheelGeo, rubber);
+      // YXZ order: steer around vertical kingpin (Y), spin cleanly around wheel axle (X)
+      w.rotation.order = 'YXZ';
       w.castShadow = true;
       w.position.set(x, y, z);
       this.root.add(w);
@@ -100,6 +113,9 @@ export class CarView {
   sync(state: VehicleState): void {
     this.root.position.set(state.x, state.y, state.z);
     this.root.rotation.y = state.yaw;
+    this.root.rotation.x = state.roadPitch;
+
+    // Suspension weight-transfer pitch (positive = nose dive) & roll (positive = lean right) on body only
     this.body.rotation.x = state.pitch;
     this.body.rotation.z = state.roll;
 

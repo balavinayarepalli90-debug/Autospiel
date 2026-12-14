@@ -40,7 +40,7 @@ export class HudController {
     this.sectorTime += dt;
     const kmh = Math.round(state.speed * 3.6);
     this.kmh.textContent = String(kmh);
-    const gearLabel = state.gear === 0 ? 'N' : String(state.gear);
+    const gearLabel = state.gear < 0 ? 'R' : state.gear === 0 ? 'N' : String(state.gear);
     this.gear.textContent = `${gearLabel} · ${Math.round(state.rpm)} rpm`;
     this.time.textContent = formatTime(this.sectorTime);
 

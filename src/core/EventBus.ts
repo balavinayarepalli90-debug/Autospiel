@@ -1,8 +1,31 @@
+import type { SurfaceId } from '../physics/vehicleConfig';
+
+export interface Vec3Like {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
 export type GameEvents = {
-  gearShift: { gear: number; rpm: number };
+  gearShift: {
+    gear: number;
+    fromGear: number;
+    direction: 1 | -1;
+    rpm: number;
+  };
+  throttleLift: {
+    rpm: number;
+    rpmNorm: number;
+    intensity: number;
+  };
   driftChain: { multiplier: number; active: boolean };
-  surfaceChange: { surface: string };
-  impact: { speed: number };
+  surfaceChange: { surface: SurfaceId };
+  impact: { speed: number; x: number; y: number; z: number };
+  scrape: {
+    point: Vec3Like;
+    tangent: Vec3Like;
+    intensity: number;
+  };
   reset: Record<string, never>;
   mute: { muted: boolean };
 };
