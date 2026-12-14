@@ -1,130 +1,435 @@
 /**
- * Central tuning bible — all vehicle, surface, camera, and loop constants.
- * Do not scatter magic numbers in update loops.
+ * Central tuning bible — all vehicle, tire, surface, camera, audio-mix and loop constants.
+ * Do not scatter magic numbers in update loops: add a named constant here instead.
+ *
+ * Conventions used by the physics:
+ *  - World is Y-up. Heading `yaw` = 0 faces +Z; forward = (sin yaw, cos yaw).
+ *  - Body frame: x forward, y LEFT, yaw rate positive = turning left (counter-clockwise from above).
+ *  - Steering angle positive = front wheels pointing left. Input steer +1 (D / →) = right.
+ *  - Pitch positive = nose down (dive). Roll positive = left side up (body leaning right).
  */
 
 export const LOOP = {
   FIXED_DT: 1 / 60,
   MAX_DT: 0.05,
   MAX_SUBSTEPS: 5,
+  /** Internal tire-force substeps per fixed step (stiff tire curves stay stable at 60 Hz). */
+  PHYSICS_SUBSTEPS: 2,
+} as const;
+
+export const PHYS = {
+  gravity: 9.81,
+  airDensity: 1.225,
 } as const;
 
 export const VEHICLE = {
   massKg: 1380,
   wheelBase: 2.55,
+  /** CG → front axle distance (a). Rear distance b = wheelBase − a. ~52 % front static weight. */
+  cgToFrontAxle: 1.22,
   trackWidth: 1.58,
   cgHeight: 0.48,
-  yawInertia: 2200,
+  yawInertia: 2350,
+  wheelRadius: 0.33,
   dragCoeff: 0.32,
   frontalArea: 2.1,
-  airDensity: 1.225,
-  rollingResistance: 0.015,
-  maxSteerAngle: 0.55,
-  steerSpeedFactor: 0.012,
-  steerResponse: 8.5,
-  handbrakeLock: 0.82,
-  brakeForce: 14500,
-  throttleResponse: 4.2,
-  brakeResponse: 6.0,
+  /** Aero downforce as ClA (m²) per axle — adds plant at speed. */
+  downforceClAFront: 0.12,
+  downforceClARear: 0.16,
+  rollingResistance: 0.013,
+  /** Collision footprint relative to CG (m). */
+  collisionFront: 2.15,
+  collisionRear: 1.4,
+  collisionHalfWidth: 0.88,
+  /** Low-speed velocity zero-crossing softening for rolling/brake forces (m/s). */
+  stopVelocitySoft: 0.35,
 } as const;
 
-/** Peak engine torque (Nm) vs normalized RPM 0..1 */
+/** Speed-sensitive steering: road-wheel angle, rate limit, self-centring. */
+export const STEERING = {
+  maxLockRad: 0.6,
+  /** Fraction of full lock available at a given speed (m/s), linearly interpolated. */
+  speedCurve: [
+    { speed: 0, scale: 1.0 },
+    { speed: 10, scale: 1.0 },
+    { speed: 18, scale: 0.7 },
+    { speed: 28, scale: 0.45 },
+    { speed: 42, scale: 0.3 },
+    { speed: 60, scale: 0.22 },
+    { speed: 85, scale: 0.17 },
+  ],
+  /** Max road-wheel angular rate (rad/s) at low / high speed while steering away from centre. */
+  rateLowSpeed: 3.2,
+  rateHighSpeed: 1.5,
+  rateSpeedRef: 40,
+  /** Return-to-centre rate (rad/s) when the input is released. */
+  centreRate: 4.2,
+  /** When counter-steering a slide, lock may extend to |bodySlip| × this + extra. */
+  counterLockGain: 1.0,
+  counterLockExtra: 0.08,
+  /** With no input, wheels self-align toward the direction of travel in a slide (caster feel). */
+  selfAlignGain: 0.6,
+  selfAlignMinSlip: 0.07,
+} as const;
+
+/** Pedal ramps (units of pedal travel per second) — brake ramps in progressively. */
+export const PEDALS = {
+  throttleRise: 7.0,
+  throttleFall: 10.0,
+  brakeRise: 4.0,
+  brakeFall: 9.0,
+  /** Brake force = pedal^exponent × max → soft initial bite, strong at full travel. */
+  brakeCurveExponent: 1.5,
+  handbrakeRise: 14.0,
+  handbrakeFall: 5.0,
+} as const;
+
+export const BRAKES = {
+  /** Total foot-brake demand at full pedal, as a multiple of m·g (ABS caps actual decel). */
+  maxForceG: 1.12,
+  frontBias: 0.66,
+  /** ABS: fraction of each wheel's longitudinal capacity the foot brake may use. */
+  absFrontLimit: 0.94,
+  /** Rear foot brake only uses grip left over after lateral demand (stability: understeer, not spin). */
+  absRearLimit: 0.85,
+  /** Handbrake: sliding longitudinal usage of rear capacity and remaining rear lateral grip. */
+  handbrakeLongUsage: 0.75,
+  handbrakeLatGrip: 0.4,
+  /** Fraction of drive torque the handbrake clutch-kick cuts at full pull. */
+  handbrakeClutchCut: 0.6,
+} as const;
+
+/** Simplified Pacejka magic formula F = D·sin(C·atan(Bα − E(Bα − atan Bα))). */
+export const TIRE = {
+  front: { B: 9.5, C: 1.55, E: -0.5, mu: 1.22, peakSlipRad: 0.148 },
+  rear: { B: 9.0, C: 1.55, E: -0.4, mu: 1.24, peakSlipRad: 0.157 },
+  /** Past the peak the force never falls below this fraction of peak (sliding plateau). */
+  slidePlateau: 0.72,
+  /** Load sensitivity: μ_eff = μ·(Fz / loadRef)^(−loadSensitivity) → grip grows sub-linearly. */
+  loadRefN: 3400,
+  loadSensitivity: 0.1,
+  /** Longitudinal capacity relative to lateral (friction ellipse aspect). */
+  longMuScale: 1.05,
+  /** Slip-angle denominator floor (m/s) — acts as viscous lateral damping at walking speed. */
+  slipVelocityFloor: 3.0,
+  /** Friction ellipse never removes more than this share of lateral grip (no ice). */
+  minLateralShare: 0.22,
+  /** Fraction of longitudinal capacity transmitted while the driven wheels spin. */
+  wheelspinUsage: 0.92,
+  /** Slip intensity mapping: lateral slip from (peak × start) to (peak × full). */
+  slipIntensityStart: 0.8,
+  slipIntensityFull: 2.6,
+  slipIntensitySmoothing: 10,
+  /** Engine rpm flare per unit of excess wheelspin demand. */
+  spinRpmGain: 2400,
+} as const;
+
+/** Load transfer modelled as a spring/damper on the transferred acceleration (never instant). */
+export const WEIGHT_TRANSFER = {
+  longFreqHz: 1.6,
+  longDampingRatio: 0.55,
+  latFreqHz: 1.35,
+  latDampingRatio: 0.6,
+  /** Clamp on the acceleration fed into the suspension springs (m/s²). */
+  maxTransferAccel: 14,
+  /** Share of lateral load transfer taken by the front axle (roll-stiffness distribution). */
+  frontRollStiffnessShare: 0.56,
+  /** Never fully unload a wheel (fraction of its static load). */
+  minWheelLoadFrac: 0.06,
+  /** Body motion per g of filtered acceleration. */
+  pitchPerG: 0.034,
+  rollPerG: 0.062,
+  maxPitch: 0.07,
+  maxRoll: 0.09,
+} as const;
+
+/** Torque (Nm) vs normalized rpm 0..1 (idle → redline). */
 export const TORQUE_CURVE = [
-  { rpmNorm: 0.0, torque: 180 },
-  { rpmNorm: 0.2, torque: 280 },
-  { rpmNorm: 0.45, torque: 380 },
+  { rpmNorm: 0.0, torque: 190 },
+  { rpmNorm: 0.2, torque: 290 },
+  { rpmNorm: 0.45, torque: 385 },
   { rpmNorm: 0.7, torque: 420 },
-  { rpmNorm: 0.85, torque: 400 },
-  { rpmNorm: 1.0, torque: 320 },
+  { rpmNorm: 0.86, torque: 400 },
+  { rpmNorm: 1.0, torque: 330 },
 ] as const;
 
 export const DRIVETRAIN = {
-  idleRpm: 850,
+  idleRpm: 900,
   redlineRpm: 7200,
-  stallRpm: 700,
+  /** Rev limiter: torque cut duration and needle dip per bounce. */
+  limiterCutTime: 0.07,
+  limiterDropRpm: 320,
   finalDrive: 3.7,
-  gearRatios: [0, 3.82, 2.2, 1.52, 1.22, 1.02, 0.82] as const,
-  autoUpshiftRpm: 6800,
-  autoDownshiftRpm: 2200,
-  shiftTime: 0.18,
-  wheelRadius: 0.33,
-  driveEfficiency: 0.9,
+  /** Index 0 unused (neutral); 1..6 forward gears. */
+  gearRatios: [0, 3.6, 2.35, 1.72, 1.32, 1.06, 0.86] as const,
+  topGear: 6,
+  reverseRatio: 3.4,
+  driveEfficiency: 0.88,
+  /** Auto box thresholds. */
+  autoUpshiftRpm: 6850,
+  autoDownshiftRpm: 2700,
+  /** Extra downshift rpm headroom under braking (× brake pedal) for engine braking / blips. */
+  brakeDownshiftBonusRpm: 1500,
+  /** Full-throttle kickdown when the lower gear would sit below this rpm. */
+  kickdownRpm: 4900,
+  kickdownThrottle: 0.92,
+  /** Never pick a gear whose rpm would land within this margin of the shift points. */
+  shiftHysteresisRpm: 450,
+  /** Short torque cut during a shift, and minimum time between auto shifts. */
+  shiftCutTime: 0.11,
+  shiftCooldown: 0.4,
+  /** Engine speed response (1/s) toward the drivetrain target rpm. */
+  rpmResponse: 16,
+  /** Clutch slip at launch: rpm held at idle + throttle × (launchRpm − idle) below clutchFullSpeed. */
+  clutchLaunchRpm: 3400,
+  clutchFullSpeed: 7,
+  /** Engine braking torque at redline with closed throttle (Nm, scales with rpm). */
+  engineBrakeTorque: 70,
+  /** Reverse engages after holding brake this long below this speed. */
+  reverseEngageSpeed: 0.6,
+  reverseEngageDelay: 0.3,
+  /** Throttle lift event (exhaust crackle): pedal drop from ≥ from to ≤ to above rpm fraction. */
+  throttleLiftFrom: 0.6,
+  throttleLiftTo: 0.15,
+  throttleLiftRpmFrac: 0.68,
+  engineLoadSmoothing: 12,
 } as const;
 
-export const TIRE = {
-  peakSlipAngle: 0.14,
-  peakLateralMu: 1.15,
-  slipFalloff: 0.55,
-  longGrip: 1.05,
-  driftAssist: 0.35,
-  counterSteerGain: 1.4,
-  minDriftSpeed: 12,
+/** Gentle drift assist so powerslides are catchable and holdable on a keyboard. */
+export const DRIFT_ASSIST = {
+  /** Global strength 0..1 (0 disables the assist entirely). */
+  strength: 1.0,
+  /** Body slip-angle blend window where the assist fades in (rad). */
+  slipOnRad: 0.1,
+  slipFullRad: 0.24,
+  minSpeed: 7,
+  /** Yaw-rate damping (1/s) toward the counter-steer target yaw rate. */
+  yawDamping: 3.0,
+  /** Target yaw-rate offset (rad/s) per unit of steering input during a slide. */
+  steerYawGain: 1.5,
+  /** Soft slip-angle cap: correction starts at softCap and is strong at cap (~55°). */
+  softCapRad: 0.72,
+  capRad: 0.96,
+  capYawGain: 4.0,
+  /** Soft recovery: velocity vector rotates toward the heading beyond the soft cap (rad/s). */
+  capVelocityAlignRate: 0.9,
+  /** Max yaw acceleration the assist may add (rad/s²). */
+  maxYawAccel: 9,
+  /** Extra lateral scrub drag (fraction of g per unit tire-slip intensity). */
+  scrubDragG: 0.08,
+  /** Small straight-line yaw damping at speed (1/s) when not steering or sliding. */
+  straightYawDamping: 0.8,
+  straightSpeedRef: 30,
 } as const;
 
-export const WEIGHT_TRANSFER = {
-  pitchStiffness: 42,
-  pitchDamping: 9.5,
-  rollStiffness: 55,
-  rollDamping: 11,
-  brakeDiveGain: 0.09,
-  accelSquatGain: 0.06,
-  lateralRollGain: 0.08,
-  maxPitch: 0.08,
-  maxRoll: 0.1,
-} as const;
+export type ParticleId = 'smoke' | 'dust' | 'gravel';
+export type SurfaceSoundId = 'tarmac' | 'dust' | 'gravel';
 
-/** Grip multipliers by surface id */
+export interface SurfaceSpec {
+  readonly label: string;
+  /** Grip multiplier on tire capacity. */
+  readonly grip: number;
+  /** Rolling-resistance multiplier. */
+  readonly rolling: number;
+  /** Extra per-wheel drag: Fz × dragPerSpeed × wheel speed (N). */
+  readonly dragPerSpeed: number;
+  /** 0..1 roughness for camera micro-shake and rumble. */
+  readonly roughness: number;
+  readonly particle: ParticleId;
+  readonly sound: SurfaceSoundId;
+}
+
+/** Per-wheel surfaces, detected from lateral offset to the track spline. */
 export const SURFACE = {
-  asphalt: { grip: 1.0, rolling: 1.0, noise: 0.02 },
-  curb: { grip: 0.95, rolling: 1.05, noise: 0.05 },
-  shoulder: { grip: 0.78, rolling: 1.35, noise: 0.12 },
-  gravel: { grip: 0.62, rolling: 1.8, noise: 0.22 },
-} as const;
+  asphalt: {
+    label: 'tarmac',
+    grip: 1.0,
+    rolling: 1.0,
+    dragPerSpeed: 0,
+    roughness: 0.12,
+    particle: 'smoke',
+    sound: 'tarmac',
+  },
+  edge: {
+    label: 'dusty edge',
+    grip: 0.86,
+    rolling: 1.5,
+    dragPerSpeed: 0.004,
+    roughness: 0.4,
+    particle: 'dust',
+    sound: 'dust',
+  },
+  gravel: {
+    label: 'gravel shoulder',
+    grip: 0.64,
+    rolling: 3.2,
+    dragPerSpeed: 0.014,
+    roughness: 1.0,
+    particle: 'gravel',
+    sound: 'gravel',
+  },
+} as const satisfies Record<string, SurfaceSpec>;
 
 export type SurfaceId = keyof typeof SURFACE;
 
+/** Surface drag uses wheel speed clamped to this (m/s) so it never becomes a wall. */
+export const SURFACE_DRAG_MAX_SPEED = 40;
+
 export const TRACK = {
   roadHalfWidth: 5.0,
+  /** Outer band of each lane that is dusty/loose (m). */
+  edgeWidth: 0.6,
   shoulderWidth: 2.8,
   guardrailOffset: 8.2,
-  railRestitution: 0.12,
-  railFriction: 0.28,
-  railPush: 3.2,
+  /** Rail contact plane sits this far inside the rail centre line (rail thickness). */
+  railContactInset: 0.12,
+  railRestitution: 0.15,
+  railFriction: 0.3,
+  /** Continuous tangential bleed while in rail contact (1/s). */
+  railContactDrag: 0.35,
+  railYawDamping: 3.0,
+  railMaxYawRate: 2.2,
+  railIterations: 2,
+  impactEventSpeed: 3,
+  scrapeMinSpeed: 1.5,
+  scrapeIntensitySpeedRef: 28,
+  scrapeImpactWeight: 2.5,
   sampleSpacing: 2.0,
+  /** Windowed nearest-sample search half-width (samples) around the last hit. */
+  searchWindow: 8,
+  /** Road ribbon height above the spline (matches TrackBuilder). */
+  roadSurfaceOffset: 0.05,
+  roadCamber: 0.04,
+  shoulderSurfaceOffset: 0.02,
+  shoulderCamber: 0.015,
 } as const;
 
 export const CAMERA = {
-  followDistance: 7.2,
-  followHeight: 2.35,
-  lookAtHeight: 0.85,
-  springStiffness: 18,
-  springDamping: 8.5,
-  baseFov: 58,
-  maxFov: 72,
-  fovSpeedRef: 55,
-  lookAheadTime: 0.45,
-  lookAheadMax: 14,
-  highSpeedVibeStart: 40,
-  highSpeedVibeAmp: 0.035,
-  gravelVibeAmp: 0.06,
+  near: 0.1,
+  far: 1200,
+  followDistance: 6.3,
+  followHeight: 2.05,
+  lookAtHeight: 1.05,
+  /** Slight pull-back with speed (m per m/s, capped). */
+  distanceSpeedGain: 0.02,
+  maxSpeedDistance: 1.3,
+  /** Launch lag / brake push from longitudinal accel (m per m/s², capped). */
+  accelDistanceGain: 0.11,
+  maxAccelDistance: 1.1,
+  /** Lateral swing from lateral accel (m per m/s², capped). */
+  lateralAccelGain: 0.045,
+  maxLateralOffset: 0.7,
+  heightPitchGain: 2.0,
+  /** Camera heading follows heading + slip × reveal to show the drift angle. */
+  driftRevealYaw: 0.55,
+  maxRevealRad: 0.5,
+  revealSpeedMin: 4,
+  revealSpeedFull: 12,
+  /** Spring tuning: frequency (Hz) and damping ratio (<1 = slightly under-damped). */
+  posFreqHz: 1.9,
+  posDamping: 0.82,
+  yawFreqHz: 1.5,
+  yawDamping: 0.9,
+  lookFreqHz: 2.6,
+  lookDamping: 0.78,
+  fovFreqHz: 1.0,
+  fovDamping: 1.0,
+  springMaxStep: 1 / 120,
+  /** Look-ahead into corners. */
+  lookAheadTime: 0.35,
+  lookAheadMax: 12,
+  trackLookBlend: 0.45,
+  /** Dynamic FOV (vertical, degrees) widening with speed. */
+  baseFov: 62,
+  maxFov: 78,
+  fovSpeedMin: 8,
+  fovSpeedMax: 70,
+  /** Below this aspect ratio the vertical FOV widens to keep horizontal coverage. */
+  minAspectForFov: 1.25,
+  /** Micro-shake scaled by speed × surface roughness. */
+  shakeAmplitude: 0.035,
+  shakeSpeedRef: 45,
+  shakeMaxSpeedScale: 1.3,
+  shakeFreq: 17,
+  shakeLookScale: 0.5,
 } as const;
 
 export const EFFECTS = {
-  maxSkidMarks: 256,
-  skidMinSpeed: 8,
-  skidSlipThreshold: 0.08,
+  maxSkidMarks: 512,
+  skidMinSpeed: 6,
+  /** Tire slip intensity (0..1) above which a wheel lays rubber. */
+  skidSlipThreshold: 0.25,
+  skidMinSegment: 0.35,
+  skidHeight: 0.035,
   smokePoolSize: 64,
+  smokeSpawnChance: 0.35,
+  smokeStartOpacity: 0.28,
+  smokeDecay: 1.6,
+  smokeRise: 1.0,
+  smokeGrowth: 1.0,
+  dustSpeedMin: 4,
+  dustSpawnChance: 0.3,
+  sparkPoolSize: 48,
+  sparkLife: 0.35,
+  sparkSpeed: 6,
+  sparksPerScrape: 2,
+  sparkGravity: 9.81,
+  particleColors: {
+    smoke: 0xd8d0c4,
+    dust: 0xc9b48e,
+    gravel: 0x9c8a6c,
+  },
+  sparkColor: 0xffb070,
 } as const;
 
 export const AUDIO = {
   masterGain: 0.35,
   engineGain: 0.28,
+  engineIdleLevel: 0.25,
+  engineThrottleLevel: 0.6,
+  engineRpmLevel: 0.35,
+  engineBaseHz: 42,
+  engineRangeHz: 150,
+  engineHarmonics: 3,
+  engineHarmonicSpread: 0.85,
+  engineHarmonicGain: 0.22,
+  engineFreqSmoothing: 0.03,
   tireGain: 0.22,
+  tireBaseHz: 900,
+  tireSlipHz: 700,
+  tireSpeedHz: 4,
+  tireSpeedRef: 25,
+  tireFilterHz: 1200,
+  tireFilterQ: 4,
   windGain: 0.12,
+  windSpeedRef: 55,
+  windBaseHz: 400,
+  windSpeedHz: 12,
+  rumbleGain: 0.18,
+  rumbleBaseHz: 160,
+  rumbleSpeedHz: 6,
+  rumbleSpeedRef: 25,
+  crackleGain: 0.16,
+  crackleCount: 4,
+  crackleSpacing: 0.055,
+  crackleDuration: 0.035,
+  crackleFilterHz: 1400,
+  shiftBlipGain: 0.12,
+  scrapeGain: 0.2,
+  scrapeMinInterval: 0.06,
+  scrapeDuration: 0.12,
+  scrapeFilterHz: 2600,
+  impactGain: 0.35,
+  impactSpeedRef: 20,
+  impactDuration: 0.18,
+  impactFilterHz: 220,
+  levelSmoothing: 0.06,
+  noiseSeconds: 2,
 } as const;
 
 export const SKILL = {
-  driftSlipThreshold: 0.12,
+  driftSlipThreshold: 0.17,
+  minDriftSpeed: 10,
   chainDecay: 1.8,
   chainPerSecond: 0.45,
   maxMultiplier: 8,
