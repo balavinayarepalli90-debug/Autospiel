@@ -1,5 +1,10 @@
 import { PerspectiveCamera, Vector3 } from 'three';
-import { CAMERA, LOOP } from '../physics/vehicleConfig';
+import {
+  CAMERA,
+  LOOP,
+  QUALITY,
+  type QualityPresetId,
+} from '../physics/vehicleConfig';
 import { VehiclePhysics } from '../physics/VehiclePhysics';
 import { TrackCollider } from '../physics/TrackCollider';
 import { CameraRig } from '../physics/CameraRig';
@@ -12,6 +17,16 @@ import { HudController } from '../ui/HudController';
 import { InputManager } from './InputManager';
 import { EventBus } from './EventBus';
 import type { LoadedTextures } from '../assets/AssetLoader';
+import type { TextureKey } from '../assets/textureManifest';
+
+export type TextureSources = Partial<Record<TextureKey, 'file' | 'procedural'>>;
+
+function resolveInitialQuality(): QualityPresetId {
+  if (typeof window === 'undefined') return QUALITY.defaultPreset;
+  const param = new URLSearchParams(window.location.search).get('quality')?.toLowerCase();
+  if (param === 'low' || param === 'high') return param;
+  return QUALITY.defaultPreset;
+}
 
 export class GameEngine {
   readonly bus = new EventBus();
@@ -26,6 +41,8 @@ export class GameEngine {
   readonly effects: EffectsPool;
   readonly sound: SoundEngine;
   readonly hud: HudController;
+
+  qualityId: QualityPresetId;
 
   private accumulator = 0;
   private lastTime = 0;
@@ -42,10 +59,19 @@ export class GameEngine {
   private fpsFrames = 0;
   private fpsWindowStart = 0;
 
-  constructor(canvas: HTMLCanvasElement, textures: LoadedTextures) {
+  constructor(canvas: HTMLCanvasElement, textures: LoadedTextures, sources?: TextureSources) {
+    this.qualityId = resolveInitialQuality();
+    const quality = QUALITY.presets[this.qualityId];
+
     this.input = new InputManager(window);
-    this.sceneManager = new SceneManager(canvas);
-    this.sceneManager.applySkyTexture(textures.sky);
+    this.sceneManager = new SceneManager(canvas, quality);
+
+    // Prefer real public/textures/sky_horizon.jpg file when present; otherwise Preetham Sky + PMREM.
+    if (sources?.sky === 'file') {
+      this.sceneManager.applySkyTexture(textures.sky);
+    } else {
+      this.sceneManager.applyProceduralSky();
+    }
 
     this.camera = new PerspectiveCamera(
       CAMERA.baseFov,
@@ -54,8 +80,9 @@ export class GameEngine {
       CAMERA.far,
     );
     this.cameraRig = new CameraRig(this.camera);
+    this.sceneManager.initPostFX(this.camera);
 
-    this.trackBuilder = new TrackBuilder(textures);
+    this.trackBuilder = new TrackBuilder(textures, quality);
     this.sceneManager.scene.add(this.trackBuilder.group);
 
     this.trackCollider = new TrackCollider(this.trackBuilder.curve, this.bus);
@@ -75,7 +102,11 @@ export class GameEngine {
 
     this.cameraRig.snapTo(this.vehicle.state);
     this.carView.sync(this.vehicle.state);
+    this.sceneManager.updateSky(0, this.camera.position);
     this.lastProgress = this.trackCollider.progressAt(this.vehicle.state.x, this.vehicle.state.z);
+
+    // Non-blocking async GLB car upgrade (keeps procedural coupe cleanly if absent or invalid).
+    void this.carView.upgradeFromGlb();
 
     window.addEventListener('resize', this.onResize);
     document.addEventListener('visibilitychange', this.onVisibility);
@@ -83,6 +114,22 @@ export class GameEngine {
       void this.sound.resume();
       canvas.focus();
     });
+  }
+
+  /** Switch visual quality preset at runtime ('low' | 'high'). */
+  setQuality(nextId: QualityPresetId): void {
+    if (this.qualityId === nextId) return;
+    this.qualityId = nextId;
+    const preset = QUALITY.presets[nextId];
+    this.sceneManager.setQuality(preset);
+    this.trackBuilder.setQuality(preset);
+    console.info(`[Autospiel] quality preset: ${nextId}`);
+  }
+
+  cycleQuality(): QualityPresetId {
+    const next: QualityPresetId = this.qualityId === 'high' ? 'low' : 'high';
+    this.setQuality(next);
+    return next;
   }
 
   start(): void {
@@ -95,6 +142,16 @@ export class GameEngine {
   stop(): void {
     this.running = false;
     cancelAnimationFrame(this.raf);
+  }
+
+  dispose(): void {
+    this.stop();
+    window.removeEventListener('resize', this.onResize);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.input.dispose(window);
+    this.carView.dispose();
+    this.trackBuilder.dispose();
+    this.sceneManager.dispose();
   }
 
   /**
@@ -113,6 +170,7 @@ export class GameEngine {
     this.hud.resetTimer();
     this.cameraRig.snapTo(this.vehicle.state);
     this.carView.sync(this.vehicle.state);
+    this.sceneManager.updateSky(0, this.camera.position);
     this.lastProgress = this.trackCollider.progressAt(this.vehicle.state.x, this.vehicle.state.z);
     this.accumulator = 0;
     this.resetUntil = performance.now();
@@ -130,6 +188,7 @@ export class GameEngine {
     this.hud.resetTimer();
     this.cameraRig.snapTo(this.vehicle.state);
     this.carView.sync(this.vehicle.state);
+    this.sceneManager.updateSky(0, this.camera.position);
     this.lastProgress = this.trackCollider.progressAt(this.vehicle.state.x, this.vehicle.state.z);
     this.accumulator = 0;
   }
@@ -150,6 +209,9 @@ export class GameEngine {
     if (input.mute) {
       const muted = this.sound.toggleMute();
       this.bus.emit('mute', { muted });
+    }
+    if (input.qualityToggle) {
+      this.cycleQuality();
     }
 
     let steps = 0;
@@ -180,9 +242,10 @@ export class GameEngine {
     const s = this.vehicle.state;
     this.sunTarget.set(s.x + Math.sin(s.yaw) * 10, s.y, s.z + Math.cos(s.yaw) * 10);
     this.sceneManager.followShadows(this.sunTarget);
+    this.sceneManager.updateSky(dt, this.camera.position);
     this.trackBuilder.update(dt);
 
-    this.sceneManager.render(this.camera);
+    this.sceneManager.render(this.camera, dt);
 
     this.frameCount++;
     this.fpsFrames++;

@@ -15,7 +15,7 @@ import {
   VEHICLE,
   WEIGHT_TRANSFER,
   type SurfaceId,
-} from './vehicleConfig';
+} from './vehicleConfig.ts';
 import type { InputState } from '../core/InputManager';
 import type { EventBus } from '../core/EventBus';
 
@@ -157,6 +157,7 @@ function dominantSurface(
  * - 6-speed gearbox (+ reverse), torque curve, rev limiter bounce, auto/manual shifts
  */
 export class VehiclePhysics {
+  readonly bus: EventBus;
   readonly state: VehicleState;
 
   // Smoothed load-transfer oscillator state (in m/s² and m/s³)
@@ -196,7 +197,8 @@ export class VehiclePhysics {
   // Preallocated event payloads (zero alloc in hot loops)
   private readonly driftChainPayload = { multiplier: 1, active: false };
 
-  constructor(readonly bus: EventBus) {
+  constructor(bus: EventBus) {
+    this.bus = bus;
     const totalWeight = VEHICLE.massKg * PHYS.gravity;
     const frontAxleStatic = totalWeight * (this.axleB / VEHICLE.wheelBase);
     const rearAxleStatic = totalWeight * (this.axleA / VEHICLE.wheelBase);

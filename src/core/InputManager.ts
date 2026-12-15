@@ -7,6 +7,7 @@ export interface InputState {
   shiftDown: boolean;
   reset: boolean;
   mute: boolean;
+  qualityToggle: boolean;
   manualMode: boolean;
 }
 
@@ -16,6 +17,7 @@ export class InputManager {
   private edgeDown = false;
   private edgeReset = false;
   private edgeMute = false;
+  private edgeQuality = false;
   manualMode = false;
 
   readonly state: InputState = {
@@ -27,6 +29,7 @@ export class InputManager {
     shiftDown: false,
     reset: false,
     mute: false,
+    qualityToggle: false,
     manualMode: false,
   };
 
@@ -56,6 +59,7 @@ export class InputManager {
     }
     if (k === 'KeyR') this.edgeReset = true;
     if (k === 'KeyM') this.edgeMute = true;
+    if (k === 'KeyO') this.edgeQuality = true;
 
     // prevent page scroll on arrows/space when focused on game
     if (
@@ -88,12 +92,14 @@ export class InputManager {
     this.state.shiftDown = this.edgeDown;
     this.state.reset = this.edgeReset;
     this.state.mute = this.edgeMute;
+    this.state.qualityToggle = this.edgeQuality;
     this.state.manualMode = this.manualMode;
 
     this.edgeUp = false;
     this.edgeDown = false;
     this.edgeReset = false;
     this.edgeMute = false;
+    this.edgeQuality = false;
 
     return this.state;
   }
