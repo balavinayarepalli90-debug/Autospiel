@@ -1,4 +1,5 @@
 import {
+  AdditiveBlending,
   BoxGeometry,
   BufferGeometry,
   CanvasTexture,
@@ -11,7 +12,7 @@ import {
   MeshBasicMaterial,
   PlaneGeometry,
 } from 'three';
-import { EFFECTS, LOOP, SURFACE, VEHICLE } from '../physics/vehicleConfig';
+import { EFFECTS, LOOP, SURFACE, VEHICLE, type ParticleId } from '../physics/vehicleConfig';
 import type { VehicleState } from '../physics/VehiclePhysics';
 import type { EventBus, GameEvents } from '../core/EventBus';
 
@@ -92,7 +93,7 @@ export class EffectsPool {
     this.group.add(skidLines);
 
     const puffTex = createSoftPuffTexture();
-    const smokeGeo = new PlaneGeometry(0.75, 0.75);
+    const smokeGeo = new PlaneGeometry(1, 1);
     for (let i = 0; i < EFFECTS.smokePoolSize; i++) {
       const mat = new MeshBasicMaterial({
         color: EFFECTS.particleColors.smoke,
@@ -108,13 +109,15 @@ export class EffectsPool {
       this.smokes.push(m);
     }
 
-    const sparkGeo = new BoxGeometry(0.06, 0.06, 0.24);
+    const sparkGeo = new BoxGeometry(EFFECTS.sparkWidth, EFFECTS.sparkWidth, EFFECTS.sparkLength);
     for (let i = 0; i < EFFECTS.sparkPoolSize; i++) {
       const mat = new MeshBasicMaterial({
         color: EFFECTS.sparkColor,
         transparent: true,
         opacity: 0,
         depthWrite: false,
+        blending: AdditiveBlending,
+        toneMapped: false,
       });
       const s = new Mesh(sparkGeo, mat);
       s.visible = false;
@@ -192,7 +195,7 @@ export class EffectsPool {
         }
 
         if (Math.random() < EFFECTS.smokeSpawnChance * slipI) {
-          this.spawnPuff(wx, state.y + 0.25, wz, EFFECTS.particleColors[surf.particle], state.yaw);
+          this.spawnPuff(wx, state.y + 0.25, wz, surf.particle, state.yaw);
         }
       } else {
         this.hasSkid[w] = false;
@@ -204,7 +207,7 @@ export class EffectsPool {
         state.speed > EFFECTS.dustSpeedMin &&
         Math.random() < EFFECTS.dustSpawnChance
       ) {
-        this.spawnPuff(wx, state.y + 0.22, wz, EFFECTS.particleColors[surf.particle], state.yaw);
+        this.spawnPuff(wx, state.y + 0.3, wz, surf.particle, state.yaw);
       }
     }
 
@@ -256,7 +259,6 @@ export class EffectsPool {
       const s = this.sparks[idx]!;
       s.visible = true;
       s.position.set(ev.point.x, ev.point.y, ev.point.z);
-      s.rotation.y = Math.atan2(ev.tangent.x, ev.tangent.z);
 
       const speed = EFFECTS.sparkSpeed * (0.5 + ev.intensity * 0.8) * (0.7 + Math.random() * 0.6);
       const jitterX = (Math.random() - 0.5) * 2.5;
@@ -266,19 +268,21 @@ export class EffectsPool {
       this.sparkVy[idx] = 1.5 + Math.random() * 2.8;
       this.sparkVz[idx] = -ev.tangent.z * speed + jitterZ;
       this.sparkLife[idx] = EFFECTS.sparkLife * (0.6 + Math.random() * 0.4);
+      s.rotation.set(0, Math.atan2(this.sparkVx[idx]!, this.sparkVz[idx]!), 0);
       (s.material as MeshBasicMaterial).opacity = 1;
     }
   };
 
-  private spawnPuff(x: number, y: number, z: number, colorHex: number, yaw: number): void {
+  private spawnPuff(x: number, y: number, z: number, kind: ParticleId, yaw: number): void {
     const m = this.smokes[this.smokeCursor % this.smokes.length]!;
     this.smokeCursor++;
     m.visible = true;
     m.position.set(x, y, z);
     m.rotation.set(0, yaw + (Math.random() - 0.5) * 0.8, 0);
-    m.scale.set(1, 1, 1);
+    const size = EFFECTS.puffSize[kind] * (0.8 + Math.random() * 0.4);
+    m.scale.set(size, size, size);
     const mat = m.material as MeshBasicMaterial;
-    mat.color.setHex(colorHex);
-    mat.opacity = EFFECTS.smokeStartOpacity;
+    mat.color.setHex(EFFECTS.particleColors[kind]);
+    mat.opacity = EFFECTS.puffOpacity[kind];
   }
 }

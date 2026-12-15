@@ -306,7 +306,7 @@ export const TRACK = {
 
 export const CAMERA = {
   near: 0.1,
-  far: 1200,
+  far: 2600,
   followDistance: 6.3,
   followHeight: 2.05,
   lookAtHeight: 1.05,
@@ -360,26 +360,32 @@ export const EFFECTS = {
   /** Tire slip intensity (0..1) above which a wheel lays rubber. */
   skidSlipThreshold: 0.25,
   skidMinSegment: 0.35,
-  skidHeight: 0.035,
-  smokePoolSize: 64,
+  skidHeight: 0.075,
+  smokePoolSize: 96,
   smokeSpawnChance: 0.35,
-  smokeStartOpacity: 0.28,
-  smokeDecay: 1.6,
+  smokeStartOpacity: 0.3,
+  smokeDecay: 1.4,
   smokeRise: 1.0,
-  smokeGrowth: 1.0,
-  dustSpeedMin: 4,
-  dustSpawnChance: 0.3,
-  sparkPoolSize: 48,
-  sparkLife: 0.35,
-  sparkSpeed: 6,
-  sparksPerScrape: 2,
+  smokeGrowth: 1.1,
+  /** Puff quad size (m) and start opacity per particle kind. */
+  puffSize: { smoke: 0.9, dust: 1.3, gravel: 1.6 },
+  puffOpacity: { smoke: 0.3, dust: 0.34, gravel: 0.46 },
+  dustSpeedMin: 3,
+  dustSpawnChance: 0.45,
+  sparkPoolSize: 160,
+  sparkLife: 0.5,
+  sparkSpeed: 9,
+  sparksPerScrape: 6,
   sparkGravity: 9.81,
+  sparkLength: 0.32,
+  sparkWidth: 0.035,
   particleColors: {
     smoke: 0xd8d0c4,
     dust: 0xc9b48e,
-    gravel: 0x9c8a6c,
+    gravel: 0x8f7a5a,
   },
-  sparkColor: 0xffb070,
+  /** Hot orange-white spark (physically a cooling steel ember, not a neon glow). */
+  sparkColor: 0xffc27a,
 } as const;
 
 export const AUDIO = {
@@ -424,6 +430,23 @@ export const AUDIO = {
   impactDuration: 0.18,
   impactFilterHz: 220,
   levelSmoothing: 0.06,
+  /** Engine low-pass brightness: opens with load so the RPM climb sounds loaded. */
+  engineFilterBaseHz: 420,
+  engineFilterLoadHz: 2600,
+  engineFilterRpmHz: 900,
+  engineFilterQ: 0.9,
+  /** Gain multiplier while the rev limiter is cutting (audible stutter). */
+  revLimiterDuck: 0.5,
+  /** Gravel crunch: band-passed noise driven by off-tarmac wheels × speed. */
+  gravelGain: 0.2,
+  gravelFilterHz: 1800,
+  gravelFilterQ: 0.7,
+  /** Master bus compressor (prevents clipping when every layer peaks). */
+  compThresholdDb: -14,
+  compKnee: 12,
+  compRatio: 4,
+  compAttack: 0.004,
+  compRelease: 0.18,
   noiseSeconds: 2,
 } as const;
 
@@ -433,4 +456,116 @@ export const SKILL = {
   chainDecay: 1.8,
   chainPerSecond: 0.45,
   maxMultiplier: 8,
+} as const;
+
+/** Coastal world look: sky, fog, light, shadows, terrain, rails, markings. */
+export const WORLD = {
+  skyZenith: '#4d7aa8',
+  skyMid: '#8eaac2',
+  skyHaze: '#dccfb4',
+  skyHorizon: '#e7d6b6',
+  skyGround: '#7d816c',
+  sunDirection: { x: 0.55, y: 0.42, z: -0.72 },
+  sunColor: 0xffe2bc,
+  sunIntensity: 2.6,
+  hemiSky: 0xcfdcea,
+  hemiGround: 0x5a5a44,
+  hemiIntensity: 0.7,
+  envIntensity: 0.55,
+  fogColor: 0xd3cab4,
+  fogDensity: 0.0032,
+  exposure: 1.0,
+  /** Shadow frustum follows the car, snapped to texels to stop edge crawl. */
+  shadowMapSize: 2048,
+  shadowHalfExtent: 38,
+  shadowDistance: 120,
+  shadowBias: -0.0004,
+  shadowNormalBias: 0.035,
+  shadowRadius: 2.5,
+  /** Texture tiling in metres per repeat. */
+  asphaltTileM: 6,
+  gravelTileM: 3,
+  groundTileM: 9,
+  /** Road markings (m). */
+  edgeLineWidth: 0.14,
+  edgeLineInset: 0.35,
+  centreLineWidth: 0.12,
+  dashLength: 4.5,
+  dashGap: 7.5,
+  markingLift: 0.012,
+  /** Guardrail W-beam + posts. */
+  railHeightLow: 0.52,
+  railHeightHigh: 0.82,
+  railBulge: 0.09,
+  postSpacing: 4,
+  postHeight: 0.78,
+  postSize: 0.11,
+  railColor: 0xb4b9bb,
+  railMetalness: 0.75,
+  railRoughness: 0.42,
+  /** Terrain heightfield. */
+  terrainSize: 1400,
+  terrainSegments: 220,
+  terrainCentre: { x: 60, z: 40 },
+  terrainFlatBand: 16,
+  terrainBlendBand: 30,
+  terrainBelowRoad: 0.35,
+  hillAmplitude: 46,
+  hillScale: 0.006,
+  /** Coast: sea lies beyond the line where min(x - coastX, z - coastZ) < 0. */
+  coastX: -112,
+  coastZ: -150,
+  cliffWidth: 14,
+  /** Hills fade in this far inland so the coast keeps low cliff tops and an open sea view. */
+  coastHillFade: 110,
+  seaLevel: -9,
+  seabed: -22,
+  grassColor: 0x737a4c,
+  dryGrassColor: 0xa39266,
+  rockColor: 0x7b7266,
+  sandColor: 0xb7a682,
+  rockSlopeStart: 0.45,
+  rockSlopeFull: 0.85,
+  /** Rock texture repeats relative to ground UVs (ground tiles every groundTileM). */
+  rockUvScale: 0.55,
+  /** Distant mountains (pre-hazed, unfogged silhouettes). */
+  mountainRadius: 1150,
+  mountainHeight: 260,
+  mountainColor: 0x8d97a0,
+  waterColor: 0x355f6b,
+  waterRoughness: 0.12,
+  waterTileM: 14,
+} as const;
+
+/** Procedural hero car look (Phase 4 swaps in a Blender .glb). */
+export const CAR_LOOK = {
+  paintColor: 0x6e1216,
+  paintMetalness: 0.55,
+  paintRoughness: 0.32,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.06,
+  bodyWidth: 1.8,
+  cabinWidth: 1.42,
+  bevel: 0.09,
+  rimColor: 0x2b2e31,
+  tyreColor: 0x161616,
+  glassColor: 0x14191d,
+  headlightColor: 0xfff1d6,
+  tailEmissive: 0xb01208,
+  shadowSize: { x: 2.4, z: 5.0 },
+  shadowOpacity: 0.55,
+} as const;
+
+/** Frame pacing: dynamic resolution keeps the sim near 60 FPS on weak GPUs. */
+export const PERF = {
+  anisotropy: 4,
+  maxPixelRatio: 1.75,
+  minPixelRatio: 0.6,
+  pixelRatioStep: 0.15,
+  /** Drop resolution after this many consecutive 1 s windows below lowFps. */
+  lowFps: 48,
+  lowWindows: 2,
+  /** Raise resolution after this many consecutive windows above highFps. */
+  highFps: 58,
+  highWindows: 4,
 } as const;

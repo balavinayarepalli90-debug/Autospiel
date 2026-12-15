@@ -25,6 +25,20 @@ test('forza feel stress + screenshots', async ({ page }) => {
   await page.waitForFunction(() => { const g = (window as any).__AUTOSPIEL__; return !!g && g.frameCount > 30; }, { timeout: 30_000 });
   await page.click('#game-canvas');
   const r: Record<string, unknown> = {};
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__scrapes = 0;
+    w.__AUTOSPIEL__.bus.on('scrape', () => { w.__scrapes++; });
+  });
+  r.textureSources = await page.evaluate(() => (window as any).__TEXTURE_SOURCES__ ?? 'n/a');
+
+  // (v) coastal vista near the western cliffs
+  await page.evaluate(() => { const g = (window as any).__AUTOSPIEL__; g.vehicle.state.x = -86; g.vehicle.state.z = -40; g.requestReset(); });
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: path.join(QA, 'cliffs_vista.png') });
+  await reset(page);
+  await page.evaluate(() => { const g = (window as any).__AUTOSPIEL__; g.vehicle.state.x = 0; g.vehicle.state.z = -30; g.requestReset(); });
+  await page.waitForTimeout(300);
 
   // (a) straight at speed
   const acc = await hold(page, ['KeyW'], 6000);
@@ -66,11 +80,17 @@ test('forza feel stress + screenshots', async ({ page }) => {
   // (e) guardrail at speed
   await reset(page);
   await hold(page, ['KeyW'], 4000);
-  const g = await hold(page, ['KeyW', 'KeyD'], 3000, 100);
+  const scrapes0 = await page.evaluate(() => (window as any).__scrapes);
+  const g = await hold(page, ['KeyW', 'KeyD'], 1400, 100);
+  // keep throttle and screenshot while still in rail contact so sparks are in frame
+  await page.keyboard.down('KeyW'); await page.keyboard.down('KeyD');
+  await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(QA, 'guardrail_sparks.png') });
+  await page.keyboard.up('KeyD'); await page.keyboard.up('KeyW');
+  const scrapes1 = await page.evaluate(() => (window as any).__scrapes);
   const g2 = await hold(page, ['KeyW'], 1000, 100);
   const all = [...g, ...g2];
-  r.guardrail = { speedBefore: g[0].speed, minSpeedDuring: Math.min(...all.map((s) => s.speed)), speedAfter: g2[g2.length - 1].speed, allFinite: all.every(finite), surfaces: [...new Set(all.map((s) => s.surface))] };
+  r.guardrail = { speedBefore: g[0].speed, minSpeedDuring: Math.min(...all.map((s) => s.speed)), speedAfter: g2[g2.length - 1].speed, allFinite: all.every(finite), surfaces: [...new Set(all.map((s) => s.surface))], scrapeEvents: scrapes1 - scrapes0 };
 
   // (f) 20 rapid resets
   const rt: number[] = [];

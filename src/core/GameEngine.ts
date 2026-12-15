@@ -55,11 +55,7 @@ export class GameEngine {
     );
     this.cameraRig = new CameraRig(this.camera);
 
-    this.trackBuilder = new TrackBuilder(
-      textures.asphaltAlbedo,
-      textures.asphaltRoughness,
-      textures.gravelAlbedo,
-    );
+    this.trackBuilder = new TrackBuilder(textures);
     this.sceneManager.scene.add(this.trackBuilder.group);
 
     this.trackCollider = new TrackCollider(this.trackBuilder.curve, this.bus);
@@ -180,14 +176,11 @@ export class GameEngine {
     this.sound.update(this.vehicle.state);
     this.hud.update(dt, this.vehicle.state);
 
-    // Keep sun aimed near car for shadow quality
-    this.sunTarget.set(this.vehicle.state.x, this.vehicle.state.y, this.vehicle.state.z);
-    this.sceneManager.sun.target.position.copy(this.sunTarget);
-    this.sceneManager.sun.position.set(
-      this.vehicle.state.x + 60,
-      this.vehicle.state.y + 80,
-      this.vehicle.state.z - 40,
-    );
+    // Texel-snapped shadow frustum centred slightly ahead of the car
+    const s = this.vehicle.state;
+    this.sunTarget.set(s.x + Math.sin(s.yaw) * 10, s.y, s.z + Math.cos(s.yaw) * 10);
+    this.sceneManager.followShadows(this.sunTarget);
+    this.trackBuilder.update(dt);
 
     this.sceneManager.render(this.camera);
 
@@ -195,6 +188,7 @@ export class GameEngine {
     this.fpsFrames++;
     if (now - this.fpsWindowStart >= 1000) {
       this.lastFps = (this.fpsFrames * 1000) / (now - this.fpsWindowStart);
+      this.sceneManager.adaptResolution(this.lastFps);
       this.fpsFrames = 0;
       this.fpsWindowStart = now;
     }
@@ -211,6 +205,7 @@ export class GameEngine {
 
   private onVisibility = (): void => {
     this.paused = document.hidden;
+    this.sound.setHidden(document.hidden);
     if (!document.hidden) {
       this.lastTime = performance.now();
       this.accumulator = 0;

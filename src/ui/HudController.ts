@@ -12,8 +12,6 @@ export class HudController {
   private readonly kmh: HTMLElement;
   private readonly gear: HTMLElement;
   private readonly time: HTMLElement;
-  private readonly mult: HTMLElement;
-  private readonly chain: HTMLElement;
   private sectorTime = 0;
   private bestSector = Infinity;
 
@@ -21,8 +19,6 @@ export class HudController {
     this.kmh = root.querySelector('#hud-kmh')!;
     this.gear = root.querySelector('#hud-gear')!;
     this.time = root.querySelector('#hud-time')!;
-    this.mult = root.querySelector('#hud-mult')!;
-    this.chain = root.querySelector('#hud-chain')!;
   }
 
   resetTimer(): void {
@@ -43,12 +39,5 @@ export class HudController {
     const gearLabel = state.gear < 0 ? 'R' : state.gear === 0 ? 'N' : String(state.gear);
     this.gear.textContent = `${gearLabel} · ${Math.round(state.rpm)} rpm`;
     this.time.textContent = formatTime(this.sectorTime);
-
-    if (state.skillMultiplier > 1.05) {
-      this.chain.classList.add('active');
-      this.mult.textContent = `×${state.skillMultiplier.toFixed(1)}`;
-    } else {
-      this.chain.classList.remove('active');
-    }
   }
 }

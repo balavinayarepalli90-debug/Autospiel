@@ -17,6 +17,8 @@ export class SoundEngine {
   private tireGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private rumbleGain: GainNode | null = null;
+  private gravelGain: GainNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
 
   private engineOsc: OscillatorNode[] = [];
   private tireOsc: OscillatorNode | null = null;
@@ -82,12 +84,23 @@ export class SoundEngine {
       (AUDIO.engineIdleLevel +
         state.engineLoad * AUDIO.engineThrottleLevel +
         rpmNorm * AUDIO.engineRpmLevel);
+    const limiterDuck = state.revLimiterActive ? AUDIO.revLimiterDuck : 1;
     this.engineGain.gain.setTargetAtTime(
-      this.muted ? 0 : engineLevel,
+      this.muted ? 0 : engineLevel * limiterDuck,
       now,
       AUDIO.levelSmoothing,
     );
 
+    if (this.engineFilter) {
+      // Load opens the exhaust note: bright and raspy on throttle, muffled on lift.
+      this.engineFilter.frequency.setTargetAtTime(
+        AUDIO.engineFilterBaseHz +
+          state.engineLoad * AUDIO.engineFilterLoadHz +
+          rpmNorm * AUDIO.engineFilterRpmHz,
+        now,
+        AUDIO.levelSmoothing,
+      );
+    }
     const baseHz = AUDIO.engineBaseHz + rpmNorm * AUDIO.engineRangeHz;
     for (let i = 0; i < this.engineOsc.length; i++) {
       const osc = this.engineOsc[i]!;
@@ -102,11 +115,23 @@ export class SoundEngine {
     const ws = state.wheelSurfaces;
     let tarmacShare = 0;
     let roughnessSum = 0;
+    let looseShare = 0;
     for (let i = 0; i < 4; i++) {
       const surf = SURFACE[ws[i]!];
       roughnessSum += surf.roughness;
       if (surf.sound === 'tarmac') tarmacShare += 0.25;
-      else if (surf.sound === 'dust') tarmacShare += 0.12;
+      else if (surf.sound === 'dust') {
+        tarmacShare += 0.12;
+        looseShare += 0.12;
+      } else looseShare += 0.25;
+    }
+    if (this.gravelGain) {
+      const crunch =
+        AUDIO.gravelGain *
+        looseShare *
+        Math.min(1, state.speed / AUDIO.rumbleSpeedRef) *
+        (0.6 + 0.4 * state.tireSlipIntensity);
+      this.gravelGain.gain.setTargetAtTime(this.muted ? 0 : crunch, now, AUDIO.levelSmoothing);
     }
     const avgRoughness = roughnessSum * 0.25;
 
@@ -245,11 +270,27 @@ export class SoundEngine {
     this.ctx = ctx;
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : AUDIO.masterGain;
-    this.master.connect(ctx.destination);
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = AUDIO.compThresholdDb;
+    comp.knee.value = AUDIO.compKnee;
+    comp.ratio.value = AUDIO.compRatio;
+    comp.attack.value = AUDIO.compAttack;
+    comp.release.value = AUDIO.compRelease;
+    this.master.connect(comp);
+    comp.connect(ctx.destination);
 
+    this.engineFilter = ctx.createBiquadFilter();
+    this.engineFilter.type = 'lowpass';
+    this.engineFilter.frequency.value = AUDIO.engineFilterBaseHz;
+    this.engineFilter.Q.value = AUDIO.engineFilterQ;
     this.engineGain = ctx.createGain();
     this.engineGain.gain.value = 0;
+    this.engineFilter.connect(this.engineGain);
     this.engineGain.connect(this.master);
+
+    this.gravelGain = ctx.createGain();
+    this.gravelGain.gain.value = 0;
+    this.gravelGain.connect(this.master);
 
     this.tireGain = ctx.createGain();
     this.tireGain.gain.value = 0;
@@ -272,7 +313,7 @@ export class SoundEngine {
       const g = ctx.createGain();
       g.gain.value = AUDIO.engineHarmonicGain / (i + 1);
       osc.connect(g);
-      g.connect(this.engineGain!);
+      g.connect(this.engineFilter!);
       osc.start();
       this.engineOsc.push(osc);
     }
@@ -313,5 +354,23 @@ export class SoundEngine {
     rumbleNoise.connect(this.rumbleFilter);
     this.rumbleFilter.connect(this.rumbleGain!);
     rumbleNoise.start();
+
+    const gravelNoise = ctx.createBufferSource();
+    gravelNoise.buffer = buffer;
+    gravelNoise.loop = true;
+    const gravelFilter = ctx.createBiquadFilter();
+    gravelFilter.type = 'bandpass';
+    gravelFilter.frequency.value = AUDIO.gravelFilterHz;
+    gravelFilter.Q.value = AUDIO.gravelFilterQ;
+    gravelNoise.connect(gravelFilter);
+    gravelFilter.connect(this.gravelGain!);
+    gravelNoise.start(0, AUDIO.noiseSeconds * 0.5);
+  }
+
+  /** Tab hidden → suspend the audio clock; visible again → resume (only if already unlocked). */
+  setHidden(hidden: boolean): void {
+    if (!this.ctx) return;
+    if (hidden && this.ctx.state === 'running') void this.ctx.suspend();
+    else if (!hidden && this.ctx.state === 'suspended' && this.started) void this.ctx.resume();
   }
 }

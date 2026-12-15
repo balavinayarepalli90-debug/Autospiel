@@ -9,6 +9,7 @@ async function boot(): Promise<void> {
 
   const { textures, sources } = await loadGameTextures();
   console.info('[Autospiel] texture sources', sources);
+  (window as unknown as { __TEXTURE_SOURCES__: typeof sources }).__TEXTURE_SOURCES__ = sources;
 
   const engine = new GameEngine(canvas, textures);
   // Expose for Playwright stress harness

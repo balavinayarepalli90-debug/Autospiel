@@ -26,7 +26,7 @@ declare global {
   }
 }
 
-const ARTIFACT_DIR = '/opt/cursor/artifacts';
+const ARTIFACT_DIR = '/workspace/autospiel-qa/legacy';
 
 async function waitForGame(page: Page): Promise<void> {
   await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
