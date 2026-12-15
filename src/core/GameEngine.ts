@@ -94,7 +94,7 @@ export class GameEngine {
     this.carView = new CarView();
     this.sceneManager.scene.add(this.carView.root);
 
-    this.effects = new EffectsPool(this.bus);
+    this.effects = new EffectsPool(this.bus, (x, z) => this.trackCollider.groundYAt(x, z));
     this.sceneManager.scene.add(this.effects.group);
 
     this.sound = new SoundEngine(this.bus);

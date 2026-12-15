@@ -1,15 +1,20 @@
 import {
   BoxGeometry,
   BufferGeometry,
+  CanvasTexture,
   CatmullRomCurve3,
+  ClampToEdgeWrapping,
   Color,
   ConeGeometry,
   CylinderGeometry,
+  DataTexture,
   DoubleSide,
   Float32BufferAttribute,
   Group,
   IcosahedronGeometry,
   InstancedMesh,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -19,6 +24,9 @@ import {
   PlaneGeometry,
   Quaternion,
   RepeatWrapping,
+  RGBAFormat,
+  SRGBColorSpace,
+  UnsignedByteType,
   Vector2,
   Vector3,
   type Texture,
@@ -26,6 +34,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Water } from 'three/addons/objects/Water.js';
 import {
+  PERF,
   QUALITY,
   TERRAIN,
   TRACK,
@@ -74,11 +83,13 @@ interface TerrainGrid {
   cz: number;
   heights: Float32Array;
   normalsY: Float32Array;
+  roadDists: Float32Array;
 }
 
 interface VegInstancedLayer {
   mesh: InstancedMesh;
   fullCount: number;
+  kind: 'veg' | 'grass';
 }
 
 function buildFrames(curve: CatmullRomCurve3, spacing: number): Frames {
@@ -246,7 +257,7 @@ function sampleTerrainGrid(
   grid: TerrainGrid,
   x: number,
   z: number,
-): { y: number; slope: number } | null {
+): { y: number; slope: number; approxRoadDist: number } | null {
   const half = grid.size * 0.5;
   const u = ((x - (grid.cx - half)) / grid.size) * grid.segs;
   const v = ((z - (grid.cz - half)) / grid.size) * grid.segs;
@@ -262,19 +273,30 @@ function sampleTerrainGrid(
   const i01 = i00 + stride;
   const i11 = i01 + 1;
 
+  const w00 = (1 - fx) * (1 - fz);
+  const w10 = fx * (1 - fz);
+  const w01 = (1 - fx) * fz;
+  const w11 = fx * fz;
+
   const y =
-    grid.heights[i00]! * (1 - fx) * (1 - fz) +
-    grid.heights[i10]! * fx * (1 - fz) +
-    grid.heights[i01]! * (1 - fx) * fz +
-    grid.heights[i11]! * fx * fz;
+    grid.heights[i00]! * w00 +
+    grid.heights[i10]! * w10 +
+    grid.heights[i01]! * w01 +
+    grid.heights[i11]! * w11;
 
   const ny =
-    grid.normalsY[i00]! * (1 - fx) * (1 - fz) +
-    grid.normalsY[i10]! * fx * (1 - fz) +
-    grid.normalsY[i01]! * (1 - fx) * fz +
-    grid.normalsY[i11]! * fx * fz;
+    grid.normalsY[i00]! * w00 +
+    grid.normalsY[i10]! * w10 +
+    grid.normalsY[i01]! * w01 +
+    grid.normalsY[i11]! * w11;
 
-  return { y, slope: Math.max(0, 1 - ny) };
+  const approxRoadDist =
+    grid.roadDists[i00]! * w00 +
+    grid.roadDists[i10]! * w10 +
+    grid.roadDists[i01]! * w01 +
+    grid.roadDists[i11]! * w11;
+
+  return { y, slope: Math.max(0, 1 - ny), approxRoadDist };
 }
 
 /** Exact nearest horizontal distance to the track spline frames. */
@@ -332,6 +354,150 @@ function buildJitteredBlobGeometry(
   }
   geo.computeVertexNormals();
   return geo;
+}
+
+/** Crossed-quad grass tuft geometry (2 intersecting quads, upward normals for even foliage lighting). */
+function buildGrassTuftGeometry(): BufferGeometry {
+  const positions = new Float32Array([
+    // Quad 1 along X
+    -0.5, 0, 0,
+     0.5, 0, 0,
+     0.5, 1, 0,
+    -0.5, 1, 0,
+    // Quad 2 along Z
+     0, 0, -0.5,
+     0, 0,  0.5,
+     0, 1,  0.5,
+     0, 1, -0.5,
+  ]);
+  const normals = new Float32Array([
+    0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+    0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 0, 1, 0, 1, 1, 0, 1,
+    0, 0, 1, 0, 1, 1, 0, 1,
+  ]);
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
+  geo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+  return geo;
+}
+
+/**
+ * Alpha-tested procedural Mediterranean grass clump texture (neutral warm-greyscale with
+ * root-to-tip shading so per-instance grassColor/dryGrassColor tinting integrates seamlessly).
+ */
+function createGrassTuftTexture(): Texture {
+  const configure = (tex: Texture): Texture => {
+    tex.colorSpace = SRGBColorSpace;
+    tex.wrapS = ClampToEdgeWrapping;
+    tex.wrapT = ClampToEdgeWrapping;
+    tex.minFilter = LinearMipmapLinearFilter;
+    tex.magFilter = LinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = PERF.anisotropy;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  if (typeof document !== 'undefined') {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, size, size);
+
+      const bladeCount = 19;
+      for (let i = 0; i < bladeCount; i++) {
+        const t = i / (bladeCount - 1); // 0..1 left-to-right fan
+        const fan = t * 2 - 1; // -1..+1
+        const baseX = size * (0.5 + fan * 0.32 + (hash2d(i, 1, 701) - 0.5) * 0.08);
+        const halfBaseW = size * (0.024 + hash2d(i, 2, 701) * 0.02);
+        const arch = 1 - Math.abs(fan) * 0.28;
+        const height = size * (0.44 + arch * 0.38 + hash2d(i, 3, 701) * 0.14);
+        const tipY = Math.max(5, size - height);
+        const lean = fan * size * (0.18 + hash2d(i, 4, 701) * 0.16) + (hash2d(i, 5, 701) - 0.5) * 14;
+        const tipX = Math.min(size - 3, Math.max(3, baseX + lean));
+        const ctrlX = baseX + lean * 0.45;
+        const ctrlY = size - height * 0.56;
+
+        const shade = 0.9 + hash2d(i, 6, 701) * 0.16;
+        const r0 = Math.min(255, Math.round(180 * shade));
+        const g0 = Math.min(255, Math.round(180 * shade));
+        const b0 = Math.min(255, Math.round(168 * shade));
+        const r1 = Math.min(255, Math.round(238 * shade));
+        const g1 = Math.min(255, Math.round(236 * shade));
+        const b1 = Math.min(255, Math.round(222 * shade));
+        const r2 = Math.min(255, Math.round(255 * shade));
+        const g2 = Math.min(255, Math.round(253 * shade));
+        const b2 = Math.min(255, Math.round(240 * shade));
+
+        const grad = ctx.createLinearGradient(baseX, size, tipX, tipY);
+        grad.addColorStop(0, `rgb(${r0},${g0},${b0})`);
+        grad.addColorStop(0.45, `rgb(${r1},${g1},${b1})`);
+        grad.addColorStop(1, `rgb(${r2},${g2},${b2})`);
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(baseX - halfBaseW, size);
+        ctx.quadraticCurveTo(ctrlX - halfBaseW * 0.42, ctrlY, tipX, tipY);
+        ctx.quadraticCurveTo(ctrlX + halfBaseW * 0.42, ctrlY, baseX + halfBaseW, size);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Fill RGB of transparent background with sunlit mid-blade luminance to prevent dark mip fringes.
+      const img = ctx.getImageData(0, 0, size, size);
+      const data = img.data;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3]! < 12) {
+          data[i] = 228;
+          data[i + 1] = 226;
+          data[i + 2] = 214;
+          data[i + 3] = 0;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      return configure(new CanvasTexture(canvas));
+    }
+  }
+
+  // Fallback procedural DataTexture when no 2D canvas is available.
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1); // 0 = root, 1 = tip (DataTexture flipY = false)
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      let inside = false;
+      for (let b = 0; b < 9; b++) {
+        const fan = (b / 8) * 2 - 1;
+        const bx = 0.5 + fan * 0.24;
+        const bh = 0.62 + (1 - Math.abs(fan) * 0.3) * 0.3;
+        if (v > bh) continue;
+        const prog = v / bh;
+        const cx = bx + fan * 0.2 * prog * prog;
+        const halfW = 0.045 * (1 - prog * 0.9);
+        if (Math.abs(u - cx) <= halfW) {
+          inside = true;
+          break;
+        }
+      }
+      const lum = Math.round(145 + v * 105);
+      const idx = (y * size + x) * 4;
+      data[idx] = inside ? lum : 192;
+      data[idx + 1] = inside ? lum : 191;
+      data[idx + 2] = inside ? Math.round(lum * 0.94) : 180;
+      data[idx + 3] = inside ? 255 : 0;
+    }
+  }
+  const dt = new DataTexture(data, size, size, RGBAFormat, UnsignedByteType);
+  return configure(dt);
 }
 
 /** Create weathered asphalt material with tyre-polish lanes, bitumen repair patches and dusty edges. */
@@ -431,6 +597,7 @@ export class TrackBuilder {
   private reflectiveWater: Water | null = null;
   private reflectiveWaterTexSize = 0;
   private readonly vegLayers: VegInstancedLayer[] = [];
+  private readonly grassTimeUniform = { value: 0 };
   private readonly disposables: { dispose(): void }[] = [];
 
   constructor(tex: LoadedTextures, quality: QualityPreset = QUALITY.presets[QUALITY.defaultPreset]) {
@@ -539,6 +706,7 @@ export class TrackBuilder {
     this.group.add(terrainMesh);
 
     this.buildVegetationAndRocks(f, grid, tex);
+    this.buildGrassTufts(f, grid);
 
     // Ensure seaNormal uses RepeatWrapping for both Water and Fresnel modes.
     tex.seaNormal.wrapS = RepeatWrapping;
@@ -643,10 +811,19 @@ export class TrackBuilder {
     this.reflectiveWaterTexSize = 0;
   }
 
-  /** Apply quality preset cheaply at boot or runtime (vegetation density + water type). */
+  /** Apply quality preset cheaply at boot or runtime (vegetation/grass density + water type). */
   setQuality(preset: QualityPreset): void {
     for (const layer of this.vegLayers) {
-      layer.mesh.count = Math.max(0, Math.round(layer.fullCount * preset.vegetationDensity));
+      if (layer.kind === 'grass') {
+        const density = preset.grass ? preset.vegetationDensity * preset.grassDensity : 0;
+        const count = Math.max(0, Math.round(layer.fullCount * density));
+        layer.mesh.count = count;
+        layer.mesh.visible = count > 0;
+      } else {
+        const count = Math.max(0, Math.round(layer.fullCount * preset.vegetationDensity));
+        layer.mesh.count = count;
+        layer.mesh.visible = count > 0;
+      }
     }
 
     if (preset.waterType === 'reflective') {
@@ -659,8 +836,10 @@ export class TrackBuilder {
     }
   }
 
-  /** Animate ocean ripples (Water time uniform on high, normal scroll on low). */
+  /** Animate ocean ripples and gentle coastal grass wind sway. */
   update(dt: number): void {
+    this.grassTimeUniform.value += dt;
+
     if (this.reflectiveWater && this.reflectiveWater.visible) {
       const timeUniform = this.reflectiveWater.material.uniforms['time'];
       if (timeUniform) {
@@ -698,6 +877,7 @@ export class TrackBuilder {
     const posAttr = geo.getAttribute('position');
     const heights = new Float32Array(posAttr.count);
     const coastCliff = new Float32Array(posAttr.count);
+    const roadDists = new Float32Array(posAttr.count);
 
     for (let v = 0; v < posAttr.count; v++) {
       const x = posAttr.getX(v);
@@ -714,6 +894,7 @@ export class TrackBuilder {
         }
       }
       const d = Math.sqrt(best);
+      roadDists[v] = d;
       const base = by - WORLD.terrainBelowRoad;
       const blend = smoothstep(WORLD.terrainFlatBand, WORLD.terrainFlatBand + WORLD.terrainBlendBand, d);
       const hills = fbm2(x * WORLD.hillScale, z * WORLD.hillScale, 5);
@@ -744,9 +925,11 @@ export class TrackBuilder {
       uvAttr.setXY(v, posAttr.getX(v) / WORLD.groundTileM, posAttr.getZ(v) / WORLD.groundTileM);
     }
 
-    // Lambert matte terrain with multi-layer anti-tiled splat shading (grass / dry grass / dirt / sand / cliff rock).
+    // Lambert matte terrain with multi-layer anti-tiled splat shading + distance-faded detail normal.
     const mat = new MeshLambertMaterial({
       map: tex.groundAlbedo,
+      normalMap: tex.gravelNormal,
+      normalScale: new Vector2(TERRAIN.detailNormalStrength, TERRAIN.detailNormalStrength),
     });
     const grassCol = new Color(WORLD.grassColor);
     const dryGrassCol = new Color(WORLD.dryGrassColor);
@@ -755,7 +938,7 @@ export class TrackBuilder {
     const cliffRockCol = new Color(WORLD.cliffRockColor);
     const sandCol = new Color(WORLD.sandColor);
 
-    mat.customProgramCacheKey = () => 'autospiel-terrain-splat-v2';
+    mat.customProgramCacheKey = () => 'autospiel-terrain-splat-v3';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.rockMap = { value: tex.rockCliffAlbedo };
       shader.uniforms.dirtMap = { value: tex.gravelAlbedo };
@@ -782,6 +965,9 @@ export class TrackBuilder {
         MACRO_STRENGTH: TERRAIN.macroColorStrength.toFixed(3),
         ANTI_TILE_SCALE: TERRAIN.antiTileScale.toFixed(4),
         GROUND_LUM_MEAN: TERRAIN.groundLumMean.toFixed(4),
+        DETAIL_NORMAL_TILE_M: TERRAIN.detailNormalTileM.toFixed(3),
+        DETAIL_NORMAL_FADE_START: TERRAIN.detailNormalFadeStart.toFixed(3),
+        DETAIL_NORMAL_FADE_END: TERRAIN.detailNormalFadeEnd.toFixed(3),
       };
 
       shader.vertexShader = shader.vertexShader
@@ -883,6 +1069,28 @@ splat = mix(splat, rockLayer, rockW);
 float macroTone = 1.0 + (nMacro - 0.5) * 2.0 * MACRO_STRENGTH;
 diffuseColor.rgb *= splat * macroTone;
 #endif`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#ifdef USE_NORMALMAP_TANGENTSPACE
+float dnDist = length(vViewPosition);
+float dnFade = 1.0 - smoothstep(DETAIL_NORMAL_FADE_START, DETAIL_NORMAL_FADE_END, dnDist);
+float dnFineFade = 1.0 - smoothstep(DETAIL_NORMAL_FADE_START * 0.65, DETAIL_NORMAL_FADE_END * 0.65, dnDist);
+vec2 dnUv1 = vWorldXZ / DETAIL_NORMAL_TILE_M;
+vec3 dn1 = texture2D(normalMap, dnUv1).xyz * 2.0 - 1.0;
+mat2 dnRot = mat2(0.7986355, 0.6018150, -0.6018150, 0.7986355);
+mat2 dnRotT = mat2(0.7986355, -0.6018150, 0.6018150, 0.7986355);
+vec2 dnUv2 = dnRot * (vWorldXZ / (DETAIL_NORMAL_TILE_M * 4.5)) + vec2(0.41, 0.73);
+vec3 dn2 = texture2D(normalMap, dnUv2).xyz * 2.0 - 1.0;
+dn2.xy = dnRotT * dn2.xy;
+// Analytical mid-scale hill micro-undulation so close/mid hills keep sunlit relief without mip washout.
+vec2 hillP = vWorldXZ * 0.16;
+float h0 = tNoise2(hillP);
+vec2 hillGrad = vec2(tNoise2(hillP + vec2(0.18, 0.0)) - h0, tNoise2(hillP + vec2(0.0, 0.18)) - h0) * 1.4;
+vec2 combinedXY = dn1.xy * (0.58 * dnFineFade) + dn2.xy * (0.48 * dnFade) + hillGrad * dnFade;
+vec3 detailN = normalize(vec3(combinedXY * normalScale, 1.0));
+normal = normalize(tbn * detailN);
+#endif`,
         );
     };
 
@@ -896,6 +1104,7 @@ diffuseColor.rgb *= splat * macroTone;
       cz: WORLD.terrainCentre.z,
       heights,
       normalsY,
+      roadDists,
     };
     return { mesh: terrain, grid };
   }
@@ -1108,8 +1317,8 @@ diffuseColor.rgb *= splat * macroTone;
       crownMesh.castShadow = true;
       this.group.add(trunkMesh, crownMesh);
       this.vegLayers.push(
-        { mesh: trunkMesh, fullCount: nearSel.length },
-        { mesh: crownMesh, fullCount: nearSel.length },
+        { mesh: trunkMesh, fullCount: nearSel.length, kind: 'veg' },
+        { mesh: crownMesh, fullCount: nearSel.length, kind: 'veg' },
       );
     }
 
@@ -1137,7 +1346,7 @@ diffuseColor.rgb *= splat * macroTone;
       lodMesh.instanceMatrix.needsUpdate = true;
       if (lodMesh.instanceColor) lodMesh.instanceColor.needsUpdate = true;
       this.group.add(lodMesh);
-      this.vegLayers.push({ mesh: lodMesh, fullCount: farSel.length });
+      this.vegLayers.push({ mesh: lodMesh, fullCount: farSel.length, kind: 'veg' });
     }
 
     // Scrub bushes (1 draw call)
@@ -1162,7 +1371,7 @@ diffuseColor.rgb *= splat * macroTone;
       bushMesh.instanceMatrix.needsUpdate = true;
       if (bushMesh.instanceColor) bushMesh.instanceColor.needsUpdate = true;
       this.group.add(bushMesh);
-      this.vegLayers.push({ mesh: bushMesh, fullCount: bushSel.length });
+      this.vegLayers.push({ mesh: bushMesh, fullCount: bushSel.length, kind: 'veg' });
     }
 
     // Scattered rocks / coastal boulders (1 draw call)
@@ -1191,7 +1400,219 @@ diffuseColor.rgb *= splat * macroTone;
       rockMesh.instanceMatrix.needsUpdate = true;
       if (rockMesh.instanceColor) rockMesh.instanceColor.needsUpdate = true;
       this.group.add(rockMesh);
-      this.vegLayers.push({ mesh: rockMesh, fullCount: rockSel.length });
+      this.vegLayers.push({ mesh: rockMesh, fullCount: rockSel.length, kind: 'veg' });
+    }
+  }
+
+  /**
+   * Instanced roadside grass tufts (~20-40k on high across 4 frustum-culled quadrants = 4 draw calls):
+   * crossed-quad geometry, alpha-tested procedural blades, vertex-shader distance fade & wind sway.
+   */
+  private buildGrassTufts(f: Frames, grid: TerrainGrid): void {
+    const minCenterDist = TRACK.roadHalfWidth + TERRAIN.grassMinRoadEdgeDist;
+    const maxCenterDist = TRACK.roadHalfWidth + TERRAIN.grassMaxRoadEdgeDist;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < f.count; i++) {
+      const pt = f.p[i]!;
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.z < minZ) minZ = pt.z;
+      if (pt.z > maxZ) maxZ = pt.z;
+    }
+    const midX = (minX + maxX) * 0.5;
+    const midZ = (minZ + maxZ) * 0.5;
+    const pad = maxCenterDist + 2;
+    const xStart = minX - pad;
+    const xEnd = maxX + pad;
+    const zStart = minZ - pad;
+    const zEnd = maxZ + pad;
+
+    interface GrassPlacement {
+      x: number;
+      y: number;
+      z: number;
+      rotY: number;
+      width: number;
+      height: number;
+      orderKey: number;
+      tintT: number;
+      lumT: number;
+    }
+
+    const quads: [GrassPlacement[], GrassPlacement[], GrassPlacement[], GrassPlacement[]] = [
+      [],
+      [],
+      [],
+      [],
+    ];
+
+    const step = TERRAIN.grassGridStepM;
+    const seaMinY = WORLD.seaLevel + TERRAIN.grassMinSeaClearance;
+    const widthSpan = TERRAIN.grassWidthMax - TERRAIN.grassWidthMin;
+    const heightSpan = TERRAIN.grassHeightMax - TERRAIN.grassHeightMin;
+
+    for (let gx = xStart; gx <= xEnd; gx += step) {
+      const ix = Math.round(gx / step);
+      for (let gz = zStart; gz <= zEnd; gz += step) {
+        const iz = Math.round(gz / step);
+        const x = gx + (hash2d(ix, iz, 601) - 0.5) * step * 0.92;
+        const z = gz + (hash2d(ix, iz, 602) - 0.5) * step * 0.92;
+
+        const sample = sampleTerrainGrid(grid, x, z);
+        if (!sample) continue;
+        if (sample.y < seaMinY) continue;
+        if (sample.slope > TERRAIN.grassMaxSlope) continue;
+        if (sample.approxRoadDist > maxCenterDist + 10) continue;
+
+        let roadDist = sample.approxRoadDist;
+        if (roadDist < minCenterDist + 10 || roadDist > maxCenterDist - 10) {
+          roadDist = minDistToRoad(f, x, z);
+          if (roadDist < minCenterDist || roadDist > maxCenterDist) continue;
+        }
+
+        const cDist = coastDistance(x, z);
+        if (cDist < WORLD.cliffBandWidth && sample.slope > TERRAIN.grassCliffMaxSlope) continue;
+
+        const patch = fbm2(x * 0.032 + 2.7, z * 0.032 - 5.1, 2);
+        const nearBias = 1 - smoothstep(28, maxCenterDist, roadDist) * 0.35;
+        const keepProb = (0.58 + patch * 0.42) * nearBias;
+        if (hash2d(ix, iz, 603) > keepProb) continue;
+
+        const qIdx = (x >= midX ? 1 : 0) + (z >= midZ ? 2 : 0);
+        quads[qIdx]!.push({
+          x,
+          y: sample.y,
+          z,
+          rotY: hash2d(ix, iz, 604) * Math.PI * 2,
+          width: TERRAIN.grassWidthMin + hash2d(ix, iz, 605) * widthSpan,
+          height: TERRAIN.grassHeightMin + hash2d(ix, iz, 606) * heightSpan,
+          orderKey: hash2d(ix, iz, 607),
+          tintT: hash2d(ix, iz, 608),
+          lumT: hash2d(ix, iz, 609),
+        });
+      }
+    }
+
+    const totalRaw = quads[0].length + quads[1].length + quads[2].length + quads[3].length;
+    if (totalRaw === 0) return;
+
+    const grassTex = createGrassTuftTexture();
+    this.disposables.push(grassTex);
+
+    const grassGeo = buildGrassTuftGeometry();
+    const grassMat = new MeshLambertMaterial({
+      map: grassTex,
+      color: 0xffffff,
+      alphaTest: TERRAIN.grassAlphaTest,
+      side: DoubleSide,
+    });
+    grassMat.customProgramCacheKey = () => 'autospiel-grass-tuft-v1';
+    grassMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGrassTime = this.grassTimeUniform;
+      shader.uniforms.uGrassFadeStart = { value: TERRAIN.grassFadeStart };
+      shader.uniforms.uGrassFadeEnd = { value: TERRAIN.grassFadeEnd };
+      shader.uniforms.uGrassWindSpeed = { value: TERRAIN.grassWindSpeed };
+      shader.uniforms.uGrassWindSpatial = { value: TERRAIN.grassWindSpatialFreq };
+      shader.uniforms.uGrassWindAmp = { value: TERRAIN.grassWindAmplitude };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uGrassTime;
+uniform float uGrassFadeStart;
+uniform float uGrassFadeEnd;
+uniform float uGrassWindSpeed;
+uniform float uGrassWindSpatial;
+uniform float uGrassWindAmp;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vec3 gOrigin = vec3( 0.0 );
+#ifdef USE_INSTANCING
+  gOrigin = ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+#else
+  gOrigin = ( modelMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+#endif
+float gCamDist = distance( cameraPosition, gOrigin );
+float gFade = 1.0 - smoothstep( uGrassFadeStart, uGrassFadeEnd, gCamDist );
+float gTip = clamp( position.y, 0.0, 1.0 );
+transformed *= gFade;`,
+        )
+        .replace(
+          '#include <project_vertex>',
+          `vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_BATCHING
+  mvPosition = batchingMatrix * mvPosition;
+#endif
+#ifdef USE_INSTANCING
+  mvPosition = instanceMatrix * mvPosition;
+#endif
+float gPhase = uGrassTime * uGrassWindSpeed + gOrigin.x * uGrassWindSpatial + gOrigin.z * ( uGrassWindSpatial * 0.73 );
+float gGust = sin( gPhase ) * 0.65 + sin( gPhase * 2.13 + 1.37 ) * 0.35;
+float gSway = gTip * gTip * uGrassWindAmp * gFade;
+mvPosition.x += gGust * gSway;
+mvPosition.z += gGust * gSway * 0.55;
+mvPosition = modelViewMatrix * mvPosition;
+gl_Position = projectionMatrix * mvPosition;`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_begin>',
+        `float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;
+vec3 normal = normalize( vNormal );
+vec3 nonPerturbedNormal = normal;`,
+      );
+    };
+
+    const mtx = new Matrix4();
+    const quat = new Quaternion();
+    const up = new Vector3(0, 1, 0);
+    const pos = new Vector3();
+    const scl = new Vector3();
+    const grassCol = new Color(WORLD.grassColor);
+    const dryGrassCol = new Color(WORLD.dryGrassColor);
+    const tmpCol = new Color();
+    const lumSpan = TERRAIN.grassLightnessMax - TERRAIN.grassLightnessMin;
+    const capRatio = totalRaw > TERRAIN.grassCount ? TERRAIN.grassCount / totalRaw : 1;
+
+    for (let q = 0; q < 4; q++) {
+      const list = quads[q]!;
+      if (list.length === 0) continue;
+      list.sort((a, b) => a.orderKey - b.orderKey);
+      const count = Math.min(list.length, Math.max(1, Math.round(list.length * capRatio)));
+
+      const mesh = new InstancedMesh(grassGeo, grassMat, count);
+      for (let i = 0; i < count; i++) {
+        const p = list[i]!;
+        quat.setFromAxisAngle(up, p.rotY);
+        pos.set(p.x, p.y - TERRAIN.grassSinkM, p.z);
+        scl.set(p.width, p.height, p.width);
+        mtx.compose(pos, quat, scl);
+        mesh.setMatrixAt(i, mtx);
+
+        const nMacro = fbm2(p.x * TERRAIN.macroColorScale, p.z * TERRAIN.macroColorScale, 2);
+        const elevDry = Math.min(0.32, Math.max(0, (p.y - 3) * 0.012));
+        const baseDry = smoothstep(0.28, 0.74, nMacro * 0.85 + elevDry);
+        const dryT = Math.min(1, Math.max(0, baseDry + (p.tintT - 0.5) * TERRAIN.grassTintJitter));
+        const macroTone = 1 + (nMacro - 0.5) * 2 * TERRAIN.macroColorStrength;
+        tmpCol.copy(grassCol).lerp(dryGrassCol, dryT);
+        tmpCol.multiplyScalar((TERRAIN.grassLightnessMin + p.lumT * lumSpan) * macroTone);
+        mesh.setColorAt(i, tmpCol);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.userData.skipAO = true;
+      this.group.add(mesh);
+      this.vegLayers.push({ mesh, fullCount: count, kind: 'grass' });
     }
   }
 

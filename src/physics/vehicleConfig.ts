@@ -372,20 +372,40 @@ export const EFFECTS = {
   puffOpacity: { smoke: 0.3, dust: 0.34, gravel: 0.46 },
   dustSpeedMin: 3,
   dustSpawnChance: 0.45,
-  sparkPoolSize: 160,
-  sparkLife: 0.5,
-  sparkSpeed: 9,
-  sparksPerScrape: 6,
-  sparkGravity: 9.81,
-  sparkLength: 0.32,
-  sparkWidth: 0.035,
+  sparkPoolSize: 256,
+  sparkLifeMin: 0.18,
+  sparkLifeMax: 0.35,
+  sparkSpeed: 12,
+  sparkSpeedSpread: 0.65,
+  sparkJitterXZ: 3.0,
+  sparkUpSpeedMin: 1.6,
+  sparkUpSpeedMax: 4.2,
+  sparkSpawnScatter: 0.12,
+  sparksPerScrapeMin: 2,
+  sparksPerScrapeMax: 12,
+  sparkGravity: 14.5,
+  /** Velocity-stretch exposure time (s): streak length = clamp(|v| * sparkStreakTime, min, max). */
+  sparkStreakTime: 0.034,
+  sparkLengthMin: 0.12,
+  sparkLengthMax: 0.95,
+  sparkWidth: 0.034,
+  sparkBounceOffset: 0.025,
+  sparkBounceRestitution: 0.34,
+  sparkBounceFriction: 0.82,
+  /** HDR multiplier at birth so hot cores gleam naturally without neon glow. */
+  sparkBrightness: 2.2,
+  /** Physically cooling steel ember ramp: white-yellow -> orange -> dull red -> fade out. */
+  sparkColorHot: 0xfff4d6,
+  sparkColorMid: 0xffa040,
+  sparkColorCool: 0xa8321a,
+  sparkCoolMidAge: 0.28,
+  sparkCoolEndAge: 0.68,
+  sparkFadeStartAge: 0.52,
   particleColors: {
     smoke: 0xd8d0c4,
     dust: 0xc9b48e,
     gravel: 0x8f7a5a,
   },
-  /** Hot orange-white spark (physically a cooling steel ember, not a neon glow). */
-  sparkColor: 0xffc27a,
 } as const;
 
 export const AUDIO = {
@@ -596,6 +616,11 @@ export const TERRAIN = {
   detailNoiseScale: 0.042,
   macroColorStrength: 0.14,
   antiTileScale: 0.618,
+  /** Small-scale anti-tiled terrain detail normal, faded out with camera distance. */
+  detailNormalTileM: 2.8,
+  detailNormalStrength: 1.05,
+  detailNormalFadeStart: 45,
+  detailNormalFadeEnd: 175,
   /** Mean linear luminance of the ground albedo (normalises its detail to ~1). */
   groundLumMean: 0.24,
   /** Multiplier on the gravel shoulder albedo (photo is brighter than in-situ gravel). */
@@ -640,6 +665,28 @@ export const TERRAIN = {
   bushColorB: 0x747748,
   boulderColorA: 0x766e64,
   boulderColorB: 0x8f8578,
+  /** Instanced roadside grass tufts (~20-40k on high, shader distance-faded + gentle wind sway). */
+  grassCount: 34000,
+  grassGridStepM: 1.44,
+  grassMinRoadEdgeDist: 4.0,
+  grassMaxRoadEdgeDist: 70.0,
+  grassMinSeaClearance: 2.4,
+  grassMaxSlope: 0.25,
+  grassCliffMaxSlope: 0.14,
+  grassSinkM: 0.07,
+  grassWidthMin: 0.72,
+  grassWidthMax: 1.28,
+  grassHeightMin: 0.34,
+  grassHeightMax: 0.68,
+  grassAlphaTest: 0.42,
+  grassFadeStart: 44,
+  grassFadeEnd: 88,
+  grassWindSpeed: 2.1,
+  grassWindSpatialFreq: 0.14,
+  grassWindAmplitude: 0.08,
+  grassTintJitter: 0.22,
+  grassLightnessMin: 1.02,
+  grassLightnessMax: 1.38,
 } as const;
 
 /** Post-processing chain tuning (EffectComposer: Render -> GTAO -> Bloom -> Output -> FXAA). */
@@ -672,7 +719,7 @@ export const CAR_LOOK = {
   bodyWidth: 1.8,
   cabinWidth: 1.42,
   bevel: 0.09,
-  rimColor: 0x34383d,
+  rimColor: 0x73787e,
   rimMetalness: 0.82,
   rimRoughness: 0.26,
   chromeColor: 0xdce0e4,
@@ -710,6 +757,8 @@ export interface QualityPreset {
   readonly bloom: boolean;
   readonly aa: boolean;
   readonly vegetationDensity: number;
+  readonly grass: boolean;
+  readonly grassDensity: number;
   readonly waterType: 'fresnel' | 'reflective';
   readonly waterTextureSize: number;
   readonly maxPixelRatio: number;
@@ -725,6 +774,8 @@ export const QUALITY = {
       bloom: false,
       aa: true,
       vegetationDensity: 0.45,
+      grass: false,
+      grassDensity: 0,
       waterType: 'fresnel',
       waterTextureSize: 256,
       maxPixelRatio: 1.25,
@@ -736,6 +787,8 @@ export const QUALITY = {
       bloom: true,
       aa: true,
       vegetationDensity: 1.0,
+      grass: true,
+      grassDensity: 1.0,
       waterType: 'reflective',
       waterTextureSize: 384,
       maxPixelRatio: 1.75,

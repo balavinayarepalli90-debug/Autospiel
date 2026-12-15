@@ -1,16 +1,20 @@
 import {
   AdditiveBlending,
-  BoxGeometry,
   BufferGeometry,
   CanvasTexture,
+  Color,
   DoubleSide,
+  DynamicDrawUsage,
   Float32BufferAttribute,
   Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
   LineBasicMaterial,
   LineSegments,
   Mesh,
   MeshBasicMaterial,
   PlaneGeometry,
+  ShaderMaterial,
 } from 'three';
 import { EFFECTS, LOOP, SURFACE, VEHICLE, type ParticleId } from '../physics/vehicleConfig';
 import type { VehicleState } from '../physics/VehiclePhysics';
@@ -36,9 +40,94 @@ function createSoftPuffTexture(): CanvasTexture | null {
   return tex;
 }
 
+/** Unit streak quad: local X in [-0.5, +0.5] across width, local Y in [0, 1] from tail to head. */
+function createSparkQuadGeometry(): BufferGeometry {
+  const geo = new BufferGeometry();
+  const positions = new Float32Array([
+    -0.5, 0, 0,
+     0.5, 0, 0,
+     0.5, 1, 0,
+    -0.5, 1, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 0,
+    1, 0,
+    1, 1,
+    0, 1,
+  ]);
+  geo.setAttribute('position', new Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
+  geo.setIndex([0, 1, 2, 0, 2, 3]);
+  return geo;
+}
+
+const SPARK_VERT = `
+attribute vec3 aSparkPos;
+attribute vec3 aSparkVel;
+attribute vec3 aSparkColor;
+
+uniform float uStreakTime;
+uniform float uMinLength;
+uniform float uMaxLength;
+uniform float uSparkWidth;
+
+varying vec2 vUv;
+varying vec3 vColor;
+
+void main() {
+  vUv = uv;
+  vColor = aSparkColor;
+
+  float speed = length(aSparkVel);
+  vec3 dir = speed > 0.001 ? (aSparkVel / speed) : vec3(0.0, 1.0, 0.0);
+  float streakLen = clamp(speed * uStreakTime, uMinLength, uMaxLength);
+
+  vec3 head = aSparkPos;
+  vec3 tail = head - dir * streakLen;
+  vec3 center = 0.5 * (tail + head);
+
+  // Camera-facing axis perpendicular to both velocity direction and view ray.
+  vec3 toCam = cameraPosition - center;
+  vec3 side = cross(dir, toCam);
+  float sideLen = length(side);
+  if (sideLen < 1e-4) {
+    vec3 fallback = abs(dir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    side = normalize(cross(dir, fallback));
+  } else {
+    side /= sideLen;
+  }
+
+  // Slight taper toward the trailing tail for a crisp molten-ember streak.
+  float width = uSparkWidth * mix(0.55, 1.0, position.y);
+  vec3 worldPos = mix(tail, head, position.y) + side * (position.x * width);
+  gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+}
+`;
+
+const SPARK_FRAG = `
+varying vec2 vUv;
+varying vec3 vColor;
+
+void main() {
+  float across = 1.0 - abs(vUv.x * 2.0 - 1.0);
+  float core = smoothstep(0.0, 1.0, across);
+  core *= core;
+
+  float tailFade = smoothstep(0.0, 0.72, vUv.y);
+  float headCap = smoothstep(1.0, 0.86, vUv.y);
+  float alpha = core * tailFade * headCap;
+  if (alpha <= 0.001) discard;
+
+  float headBoost = mix(0.55, 1.2, vUv.y);
+  gl_FragColor = vec4(vColor * headBoost, alpha);
+  #include <colorspace_fragment>
+}
+`;
+
 /**
  * Ring-buffer per-wheel skid marks, surface-colored tire smoke / dust / gravel puffs,
- * and pooled guardrail scrape sparks — zero per-frame allocations in steady state.
+ * and a single pooled additive InstancedMesh of velocity-stretched guardrail sparks —
+ * zero per-frame allocations in steady state.
  */
 export class EffectsPool {
   readonly group = new Group();
@@ -69,17 +158,52 @@ export class EffectsPool {
   private readonly smokes: Mesh[] = [];
   private smokeCursor = 0;
 
-  // Guardrail scrape sparks pool
-  private readonly sparks: Mesh[] = [];
-  private readonly sparkVx = new Float32Array(EFFECTS.sparkPoolSize);
-  private readonly sparkVy = new Float32Array(EFFECTS.sparkPoolSize);
-  private readonly sparkVz = new Float32Array(EFFECTS.sparkPoolSize);
+  // Single pooled InstancedMesh for velocity-stretched additive guardrail sparks
+  private readonly sparkMesh: InstancedMesh;
+  private readonly sparkPosAttr: InstancedBufferAttribute;
+  private readonly sparkVelAttr: InstancedBufferAttribute;
+  private readonly sparkColorAttr: InstancedBufferAttribute;
+  private readonly sparkPosArr: Float32Array;
+  private readonly sparkVelArr: Float32Array;
+  private readonly sparkColorArr: Float32Array;
   private readonly sparkLife = new Float32Array(EFFECTS.sparkPoolSize);
-  private sparkCursor = 0;
+  private readonly sparkMaxLife = new Float32Array(EFFECTS.sparkPoolSize);
+  private readonly sparkFloorY = new Float32Array(EFFECTS.sparkPoolSize);
+  private activeSparkCount = 0;
+  private sparkOverwriteCursor = 0;
 
-  constructor(bus?: EventBus) {
+  // Pre-converted linear RGB endpoints for zero-alloc hot -> cool ember color ramp
+  private readonly hotR: number;
+  private readonly hotG: number;
+  private readonly hotB: number;
+  private readonly midR: number;
+  private readonly midG: number;
+  private readonly midB: number;
+  private readonly coolR: number;
+  private readonly coolG: number;
+  private readonly coolB: number;
+
+  private readonly getRoadY: ((x: number, z: number) => number) | undefined;
+
+  constructor(bus?: EventBus, getRoadY?: (x: number, z: number) => number) {
+    this.getRoadY = getRoadY;
+
     // Transparent puffs, skid lines and sparks must not pollute AO depth/normal override passes.
     this.group.userData.skipAO = true;
+
+    const cHot = new Color(EFFECTS.sparkColorHot);
+    const cMid = new Color(EFFECTS.sparkColorMid);
+    const cCool = new Color(EFFECTS.sparkColorCool);
+    this.hotR = cHot.r;
+    this.hotG = cHot.g;
+    this.hotB = cHot.b;
+    this.midR = cMid.r;
+    this.midG = cMid.g;
+    this.midB = cMid.b;
+    this.coolR = cCool.r;
+    this.coolG = cCool.g;
+    this.coolB = cCool.b;
+
     const maxVerts = EFFECTS.maxSkidMarks * 2;
     this.skidPositions = new Float32Array(maxVerts * 3);
     this.skidGeo = new BufferGeometry();
@@ -111,21 +235,45 @@ export class EffectsPool {
       this.smokes.push(m);
     }
 
-    const sparkGeo = new BoxGeometry(EFFECTS.sparkWidth, EFFECTS.sparkWidth, EFFECTS.sparkLength);
-    for (let i = 0; i < EFFECTS.sparkPoolSize; i++) {
-      const mat = new MeshBasicMaterial({
-        color: EFFECTS.sparkColor,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-        blending: AdditiveBlending,
-        toneMapped: false,
-      });
-      const s = new Mesh(sparkGeo, mat);
-      s.visible = false;
-      this.group.add(s);
-      this.sparks.push(s);
-    }
+    const poolSize = EFFECTS.sparkPoolSize;
+    this.sparkPosArr = new Float32Array(poolSize * 3);
+    this.sparkVelArr = new Float32Array(poolSize * 3);
+    this.sparkColorArr = new Float32Array(poolSize * 3);
+
+    this.sparkPosAttr = new InstancedBufferAttribute(this.sparkPosArr, 3);
+    this.sparkPosAttr.setUsage(DynamicDrawUsage);
+    this.sparkVelAttr = new InstancedBufferAttribute(this.sparkVelArr, 3);
+    this.sparkVelAttr.setUsage(DynamicDrawUsage);
+    this.sparkColorAttr = new InstancedBufferAttribute(this.sparkColorArr, 3);
+    this.sparkColorAttr.setUsage(DynamicDrawUsage);
+
+    const sparkGeo = createSparkQuadGeometry();
+    sparkGeo.setAttribute('aSparkPos', this.sparkPosAttr);
+    sparkGeo.setAttribute('aSparkVel', this.sparkVelAttr);
+    sparkGeo.setAttribute('aSparkColor', this.sparkColorAttr);
+
+    const sparkMat = new ShaderMaterial({
+      uniforms: {
+        uStreakTime: { value: EFFECTS.sparkStreakTime },
+        uMinLength: { value: EFFECTS.sparkLengthMin },
+        uMaxLength: { value: EFFECTS.sparkLengthMax },
+        uSparkWidth: { value: EFFECTS.sparkWidth },
+      },
+      vertexShader: SPARK_VERT,
+      fragmentShader: SPARK_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
+      toneMapped: false,
+      side: DoubleSide,
+    });
+
+    this.sparkMesh = new InstancedMesh(sparkGeo, sparkMat, poolSize);
+    this.sparkMesh.count = 0;
+    this.sparkMesh.visible = false;
+    this.sparkMesh.frustumCulled = false;
+    this.sparkMesh.userData.skipAO = true;
+    this.group.add(this.sparkMesh);
 
     if (bus) {
       bus.on('scrape', this.onScrape);
@@ -144,12 +292,11 @@ export class EffectsPool {
       m.visible = false;
       (m.material as MeshBasicMaterial).opacity = 0;
     }
-    for (let i = 0; i < this.sparks.length; i++) {
-      this.sparkLife[i] = 0;
-      const s = this.sparks[i]!;
-      s.visible = false;
-      (s.material as MeshBasicMaterial).opacity = 0;
-    }
+
+    this.activeSparkCount = 0;
+    this.sparkOverwriteCursor = 0;
+    this.sparkMesh.count = 0;
+    this.sparkMesh.visible = false;
   }
 
   update(state: VehicleState, dt = LOOP.FIXED_DT): void {
@@ -233,46 +380,184 @@ export class EffectsPool {
       }
     }
 
-    // Update guardrail scrape sparks
-    for (let i = 0; i < this.sparks.length; i++) {
-      const life = this.sparkLife[i]!;
-      if (life <= 0) continue;
-      const nextLife = life - dt;
-      this.sparkLife[i] = nextLife;
-      const s = this.sparks[i]!;
-      if (nextLife <= 0) {
-        s.visible = false;
-        continue;
+    // Update pooled velocity-stretched guardrail sparks (swap-remove active slots, zero alloc)
+    if (this.activeSparkCount > 0) {
+      const posArr = this.sparkPosArr;
+      const velArr = this.sparkVelArr;
+      const gravityDt = EFFECTS.sparkGravity * dt;
+      const bounceOffset = EFFECTS.sparkBounceOffset;
+      const bounceRest = EFFECTS.sparkBounceRestitution;
+      const bounceFric = EFFECTS.sparkBounceFriction;
+      const getRoadY = this.getRoadY;
+
+      for (let i = this.activeSparkCount - 1; i >= 0; i--) {
+        const nextLife = this.sparkLife[i]! - dt;
+        if (nextLife <= 0) {
+          this.swapRemoveSpark(i);
+          continue;
+        }
+        this.sparkLife[i] = nextLife;
+
+        const o = i * 3;
+        let vx = velArr[o]!;
+        let vy = velArr[o + 1]! - gravityDt;
+        let vz = velArr[o + 2]!;
+
+        let px = posArr[o]! + vx * dt;
+        let py = posArr[o + 1]! + vy * dt;
+        let pz = posArr[o + 2]! + vz * dt;
+
+        // Small bounce off road/shoulder surface when descending near the deck
+        let floorY = this.sparkFloorY[i]!;
+        if (vy < 0 && py <= floorY + 0.6) {
+          if (getRoadY) {
+            floorY = getRoadY(px, pz);
+            this.sparkFloorY[i] = floorY;
+          }
+          if (py <= floorY + bounceOffset) {
+            py = floorY + bounceOffset;
+            vy = -vy * bounceRest;
+            vx *= bounceFric;
+            vz *= bounceFric;
+          }
+        }
+
+        posArr[o] = px;
+        posArr[o + 1] = py;
+        posArr[o + 2] = pz;
+        velArr[o] = vx;
+        velArr[o + 1] = vy;
+        velArr[o + 2] = vz;
+
+        const maxLife = this.sparkMaxLife[i]!;
+        const age = 1 - nextLife / maxLife;
+        this.writeSparkColor(o, age < 0 ? 0 : age > 1 ? 1 : age);
       }
-      this.sparkVy[i] = this.sparkVy[i]! - EFFECTS.sparkGravity * dt;
-      s.position.x += this.sparkVx[i]! * dt;
-      s.position.y += this.sparkVy[i]! * dt;
-      s.position.z += this.sparkVz[i]! * dt;
-      const mat = s.material as MeshBasicMaterial;
-      mat.opacity = Math.min(1, nextLife / EFFECTS.sparkLife);
+
+      this.sparkMesh.count = this.activeSparkCount;
+      this.sparkMesh.visible = this.activeSparkCount > 0;
+      if (this.activeSparkCount > 0) {
+        this.sparkPosAttr.needsUpdate = true;
+        this.sparkVelAttr.needsUpdate = true;
+        this.sparkColorAttr.needsUpdate = true;
+      }
     }
   }
 
-  private readonly onScrape = (ev: GameEvents['scrape']): void => {
-    const count = Math.max(1, Math.round(EFFECTS.sparksPerScrape * (0.5 + ev.intensity)));
-    for (let i = 0; i < count; i++) {
-      const idx = this.sparkCursor % this.sparks.length;
-      this.sparkCursor++;
-      const s = this.sparks[idx]!;
-      s.visible = true;
-      s.position.set(ev.point.x, ev.point.y, ev.point.z);
+  private swapRemoveSpark(index: number): void {
+    const last = --this.activeSparkCount;
+    if (index === last) return;
 
-      const speed = EFFECTS.sparkSpeed * (0.5 + ev.intensity * 0.8) * (0.7 + Math.random() * 0.6);
-      const jitterX = (Math.random() - 0.5) * 2.5;
-      const jitterZ = (Math.random() - 0.5) * 2.5;
-      // Sparks trail behind the scraping contact tangent with upward pop
-      this.sparkVx[idx] = -ev.tangent.x * speed + jitterX;
-      this.sparkVy[idx] = 1.5 + Math.random() * 2.8;
-      this.sparkVz[idx] = -ev.tangent.z * speed + jitterZ;
-      this.sparkLife[idx] = EFFECTS.sparkLife * (0.6 + Math.random() * 0.4);
-      s.rotation.set(0, Math.atan2(this.sparkVx[idx]!, this.sparkVz[idx]!), 0);
-      (s.material as MeshBasicMaterial).opacity = 1;
+    const dst = index * 3;
+    const src = last * 3;
+    this.sparkPosArr[dst] = this.sparkPosArr[src]!;
+    this.sparkPosArr[dst + 1] = this.sparkPosArr[src + 1]!;
+    this.sparkPosArr[dst + 2] = this.sparkPosArr[src + 2]!;
+    this.sparkVelArr[dst] = this.sparkVelArr[src]!;
+    this.sparkVelArr[dst + 1] = this.sparkVelArr[src + 1]!;
+    this.sparkVelArr[dst + 2] = this.sparkVelArr[src + 2]!;
+    this.sparkColorArr[dst] = this.sparkColorArr[src]!;
+    this.sparkColorArr[dst + 1] = this.sparkColorArr[src + 1]!;
+    this.sparkColorArr[dst + 2] = this.sparkColorArr[src + 2]!;
+    this.sparkLife[index] = this.sparkLife[last]!;
+    this.sparkMaxLife[index] = this.sparkMaxLife[last]!;
+    this.sparkFloorY[index] = this.sparkFloorY[last]!;
+  }
+
+  /** Write hot -> cool ember linear RGB into sparkColorArr[offset..offset+2] for normalised age 0..1. */
+  private writeSparkColor(offset: number, age: number): void {
+    let r: number;
+    let g: number;
+    let b: number;
+
+    if (age < EFFECTS.sparkCoolMidAge) {
+      const k = age / EFFECTS.sparkCoolMidAge;
+      r = this.hotR + (this.midR - this.hotR) * k;
+      g = this.hotG + (this.midG - this.hotG) * k;
+      b = this.hotB + (this.midB - this.hotB) * k;
+    } else if (age < EFFECTS.sparkCoolEndAge) {
+      const k =
+        (age - EFFECTS.sparkCoolMidAge) / (EFFECTS.sparkCoolEndAge - EFFECTS.sparkCoolMidAge);
+      r = this.midR + (this.coolR - this.midR) * k;
+      g = this.midG + (this.coolG - this.midG) * k;
+      b = this.midB + (this.coolB - this.midB) * k;
+    } else {
+      r = this.coolR;
+      g = this.coolG;
+      b = this.coolB;
     }
+
+    let fade = 1;
+    if (age > EFFECTS.sparkFadeStartAge) {
+      const f = (age - EFFECTS.sparkFadeStartAge) / (1 - EFFECTS.sparkFadeStartAge);
+      fade = 1 - f * f * (3 - 2 * f);
+    }
+
+    const invAge = 1 - age;
+    const heat = 1 + (EFFECTS.sparkBrightness - 1) * invAge * invAge;
+    const scale = heat * fade;
+
+    this.sparkColorArr[offset] = r * scale;
+    this.sparkColorArr[offset + 1] = g * scale;
+    this.sparkColorArr[offset + 2] = b * scale;
+  }
+
+  private readonly onScrape = (ev: GameEvents['scrape']): void => {
+    const intensity = ev.intensity < 0 ? 0 : ev.intensity > 1 ? 1 : ev.intensity;
+    const count = Math.max(
+      1,
+      Math.round(
+        EFFECTS.sparksPerScrapeMin +
+          intensity * (EFFECTS.sparksPerScrapeMax - EFFECTS.sparksPerScrapeMin),
+      ),
+    );
+    const poolSize = EFFECTS.sparkPoolSize;
+    const baseFloorY = this.getRoadY
+      ? this.getRoadY(ev.point.x, ev.point.z)
+      : ev.point.y - VEHICLE.cgHeight;
+    const lifeSpan = EFFECTS.sparkLifeMax - EFFECTS.sparkLifeMin;
+    const upSpan = EFFECTS.sparkUpSpeedMax - EFFECTS.sparkUpSpeedMin;
+    const scatter = EFFECTS.sparkSpawnScatter;
+
+    for (let i = 0; i < count; i++) {
+      let idx: number;
+      if (this.activeSparkCount < poolSize) {
+        idx = this.activeSparkCount++;
+      } else {
+        idx = this.sparkOverwriteCursor % poolSize;
+        this.sparkOverwriteCursor++;
+      }
+
+      const o = idx * 3;
+      this.sparkPosArr[o] = ev.point.x + (Math.random() - 0.5) * scatter;
+      this.sparkPosArr[o + 1] = ev.point.y + (Math.random() - 0.5) * scatter;
+      this.sparkPosArr[o + 2] = ev.point.z + (Math.random() - 0.5) * scatter;
+
+      const speed =
+        EFFECTS.sparkSpeed *
+        (0.45 + intensity * 0.95) *
+        (1 - EFFECTS.sparkSpeedSpread * 0.5 + Math.random() * EFFECTS.sparkSpeedSpread);
+      const jitterX = (Math.random() - 0.5) * EFFECTS.sparkJitterXZ;
+      const jitterZ = (Math.random() - 0.5) * EFFECTS.sparkJitterXZ;
+
+      // Sparks trail behind the scraping contact tangent with upward pop and radial spray
+      this.sparkVelArr[o] = -ev.tangent.x * speed + jitterX;
+      this.sparkVelArr[o + 1] = -ev.tangent.y * speed * 0.35 + EFFECTS.sparkUpSpeedMin + Math.random() * upSpan;
+      this.sparkVelArr[o + 2] = -ev.tangent.z * speed + jitterZ;
+
+      const maxLife = EFFECTS.sparkLifeMin + Math.random() * lifeSpan;
+      this.sparkLife[idx] = maxLife;
+      this.sparkMaxLife[idx] = maxLife;
+      this.sparkFloorY[idx] = baseFloorY;
+
+      this.writeSparkColor(o, 0);
+    }
+
+    this.sparkMesh.count = this.activeSparkCount;
+    this.sparkMesh.visible = this.activeSparkCount > 0;
+    this.sparkPosAttr.needsUpdate = true;
+    this.sparkVelAttr.needsUpdate = true;
+    this.sparkColorAttr.needsUpdate = true;
   };
 
   private spawnPuff(x: number, y: number, z: number, kind: ParticleId, yaw: number): void {

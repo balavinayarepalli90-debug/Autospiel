@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const QA = '/workspace/autospiel-qa';
+const QA = process.env.QA_DIR ?? '/workspace/autospiel-qa';
 type S = { speed: number; x: number; z: number; yaw: number; drifting: boolean; surface: string; wheelSurfaces: string[]; slipAngle: number; tireSlipIntensity: number; pitch: number; roll: number; gear: number; rpm: number };
 const st = (p: Page) => p.evaluate(() => { const s = (window as any).__AUTOSPIEL__.vehicle.state; return { speed: s.speed, x: s.x, z: s.z, yaw: s.yaw, drifting: s.drifting, surface: s.surface, wheelSurfaces: [...s.wheelSurfaces], slipAngle: s.slipAngle, tireSlipIntensity: s.tireSlipIntensity, pitch: s.pitch, roll: s.roll, gear: s.gear, rpm: s.rpm } as S; });
 const finite = (s: S) => [s.speed, s.x, s.z, s.yaw, s.pitch, s.roll].every(Number.isFinite);
@@ -51,6 +51,21 @@ test('forza feel stress + screenshots', async ({ page }) => {
   });
   await page.waitForTimeout(600);
   await page.screenshot({ path: path.join(QA, 'car_closeup.png') });
+  // (v3) spark close-up: rail-contact scrape events at the car's right flank, same frozen camera framing
+  await page.evaluate(() => {
+    const g = (window as any).__AUTOSPIEL__; const v = g.vehicle.state;
+    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+    const rx = -fz, rz = fx; // right-hand side
+    g.camera.position.set(v.x + rx * 3.2 + fx * 2.2, v.y + 0.9, v.z + rz * 3.2 + fz * 2.2);
+    g.camera.lookAt(v.x + rx * 1.0, v.y + 0.35, v.z + rz * 1.0);
+    const w = window as any;
+    w.__sparkTimer = setInterval(() => {
+      g.bus.emit('scrape', { point: { x: v.x + rx * 1.0 + fx * 0.6, y: v.y + 0.45, z: v.z + rz * 1.0 + fz * 0.6 }, tangent: { x: fx, y: 0, z: fz }, intensity: 1.0 });
+    }, 30);
+  });
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: path.join(QA, 'sparks_closeup.png') });
+  await page.evaluate(() => clearInterval((window as any).__sparkTimer));
   await page.evaluate(() => { const g = (window as any).__AUTOSPIEL__; delete g.cameraRig.update; g.camera.fov = 60; g.camera.updateProjectionMatrix(); });
   await reset(page);
   await page.evaluate(() => { const g = (window as any).__AUTOSPIEL__; g.vehicle.state.x = 0; g.vehicle.state.z = -30; g.requestReset(); });

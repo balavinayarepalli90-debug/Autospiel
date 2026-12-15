@@ -277,6 +277,11 @@ export class TrackCollider {
     return this.probeSample.u;
   }
 
+  /** Road/shoulder surface height near the track at world XZ (zero alloc). */
+  groundYAt(x: number, z: number): number {
+    return this.sampleAt(x, z, this.probeSample, this.lastCarIndex).groundY;
+  }
+
   /** Nearest centreline reset pose facing forward along the spline. */
   nearestCenterPose(x: number, z: number): TrackPose {
     const sample = this.sampleAt(x, z, this.probeSample, -1);
