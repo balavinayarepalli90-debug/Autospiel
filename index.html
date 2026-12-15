@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Autospiel — Coastal Open Road</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0c1014;
+        --ink: #f2ebe0;
+        --muted: #b7aea0;
+        --accent: #c9843a;
+        --panel: rgba(12, 16, 20, 0.55);
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: 'IBM Plex Sans', sans-serif;
+      }
+
+      #app {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+
+      #game-canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        outline: none;
+      }
+
+      #hud {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .hud-panel {
+        position: absolute;
+        background: var(--panel);
+        backdrop-filter: blur(0px);
+        border: 1px solid rgba(242, 235, 224, 0.08);
+        padding: 0.75rem 1rem;
+      }
+
+      #hud-speed {
+        right: 1.5rem;
+        bottom: 1.5rem;
+        min-width: 10rem;
+        text-align: right;
+      }
+
+      #hud-speed .value {
+        font-family: 'Barlow Condensed', sans-serif;
+        font-size: 3.4rem;
+        font-weight: 700;
+        line-height: 0.9;
+        letter-spacing: 0.02em;
+      }
+
+      #hud-speed .unit {
+        display: block;
+        margin-top: 0.15rem;
+        color: var(--muted);
+        font-size: 0.75rem;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+      }
+
+      #hud-gear {
+        font-family: 'Barlow Condensed', sans-serif;
+        font-size: 1.35rem;
+        font-weight: 600;
+        color: var(--accent);
+        margin-top: 0.35rem;
+      }
+
+      #hud-timer {
+        left: 1.5rem;
+        top: 1.5rem;
+      }
+
+      #hud-timer .label {
+        color: var(--muted);
+        font-size: 0.7rem;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+      }
+
+      #hud-timer .time {
+        font-family: 'Barlow Condensed', sans-serif;
+        font-size: 1.8rem;
+        font-weight: 600;
+      }
+
+
+
+
+
+      #hud-hint {
+        left: 50%;
+        bottom: 1.25rem;
+        transform: translateX(-50%);
+        color: var(--muted);
+        font-size: 0.72rem;
+        letter-spacing: 0.04em;
+        text-align: center;
+        white-space: nowrap;
+        background: transparent;
+        border: none;
+        padding: 0;
+      }
+
+      #boot {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: linear-gradient(160deg, #1a120c 0%, #0c1014 55%, #0a1620 100%);
+        z-index: 10;
+        transition: opacity 0.4s ease;
+      }
+
+      #boot.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      #boot h1 {
+        font-family: 'Barlow Condensed', sans-serif;
+        font-size: clamp(2.5rem, 8vw, 5rem);
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      #boot p {
+        margin-top: 0.5rem;
+        color: var(--muted);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        font-size: 0.8rem;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas" tabindex="0"></canvas>
+      <div id="hud" aria-hidden="true">
+        <div id="hud-timer" class="hud-panel">
+          <div class="label">Sector</div>
+          <div class="time" id="hud-time">00:00.000</div>
+        </div>
+        <div id="hud-speed" class="hud-panel">
+          <div class="value" id="hud-kmh">0</div>
+          <span class="unit">km/h</span>
+          <div id="hud-gear">N · 800 rpm</div>
+        </div>
+        <div id="hud-hint" class="hud-panel">
+          WASD / Arrows · Space handbrake · Q/E or Shift/Ctrl gears · R reset · M mute · O quality
+        </div>
+      </div>
+      <div id="boot">
+        <div>
+          <h1>Autospiel</h1>
+          <p>Loading coastal stage…</p>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
