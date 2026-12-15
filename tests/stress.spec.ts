@@ -29,7 +29,8 @@ declare global {
 const ARTIFACT_DIR = '/workspace/autospiel-qa/legacy';
 
 async function waitForGame(page: Page): Promise<void> {
-  await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
+  // Headless software GL: run the legacy slice on the low preset (Q=high to override); forza.spec measures both presets.
+  await page.goto('http://127.0.0.1:4173/?quality=' + (process.env.Q ?? 'low'), { waitUntil: 'networkidle' });
   await page.waitForFunction(() => {
     const g = window.__AUTOSPIEL__;
     return !!g && g.frameCount > 30;

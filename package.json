@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test:play": "npx playwright test --config=playwright.config.ts"
+    "test:play": "npx playwright test --config=playwright.config.ts",
+    "test:physics": "node --experimental-strip-types tests/physics.unit.ts"
   },
   "repository": {
     "type": "git",

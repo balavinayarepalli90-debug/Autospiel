@@ -448,6 +448,7 @@ export class TrackBuilder {
     /* ---------- gravel shoulders (outside the road, sloping away, no overlap) ---------- */
     const shoulderMat = new MeshStandardMaterial({
       map: tex.gravelAlbedo,
+      color: TERRAIN.shoulderTint,
       normalMap: tex.gravelNormal,
       normalScale: new Vector2(0.9, 0.9),
       roughness: 0.98,
@@ -780,6 +781,7 @@ export class TrackBuilder {
         DETAIL_SCALE: TERRAIN.detailNoiseScale.toFixed(5),
         MACRO_STRENGTH: TERRAIN.macroColorStrength.toFixed(3),
         ANTI_TILE_SCALE: TERRAIN.antiTileScale.toFixed(4),
+        GROUND_LUM_MEAN: TERRAIN.groundLumMean.toFixed(4),
       };
 
       shader.vertexShader = shader.vertexShader
@@ -853,7 +855,9 @@ vec3 rockTex = sampleAntiTile(rockMap, vWorldXZ / ROCK_TILE_M, nMacro);
 
 // Grass -> dry Mediterranean grass by macro noise, detail noise and hillside elevation
 float dryMix = smoothstep(0.28, 0.74, nMacro * 0.6 + nDetail * 0.35 + clamp((vWorldY - 3.0) * 0.012, 0.0, 0.32));
-vec3 grassCol = mix(uGrassColor, uDryGrassColor, dryMix) * (groundTex * 1.45);
+// Ground photo contributes luminance detail only (its own hue is dirt-brown); colour comes from the grass palette.
+float groundDetail = clamp(dot(groundTex, vec3(0.2126, 0.7152, 0.0722)) / GROUND_LUM_MEAN, 0.55, 1.6);
+vec3 grassCol = mix(uGrassColor, uDryGrassColor, dryMix) * groundDetail;
 
 // Earthy dirt on intermediate slopes and dry scrub patches
 float dirtSlope = smoothstep(DIRT_SLOPE_MIN, DIRT_SLOPE_MAX, vSlope + (nDetail - 0.5) * 0.14);
@@ -994,7 +998,7 @@ diffuseColor.rgb *= splat * macroTone;
         const s = 0.75 + hash2d(ix, iz, 204) * 1.15;
         bushes.push({
           x,
-          y: sample.y + 0.15 * s,
+          y: sample.y - 0.1 * s, // sit the canopy base into the ground on slopes
           z,
           rotY: hash2d(ix, iz, 205) * Math.PI * 2,
           sx: s * (0.9 + hash2d(ix, iz, 206) * 0.4),
@@ -1031,7 +1035,8 @@ diffuseColor.rgb *= splat * macroTone;
         const s = 0.65 + Math.pow(hash2d(ix, iz, 304), 1.6) * 2.1;
         rocks.push({
           x,
-          y: sample.y + s * 0.18,
+          // half-buried so boulders sit in the slope instead of perching on it
+          y: sample.y - s * TERRAIN.rockBuryFrac,
           z,
           rotY: hash2d(ix, iz, 305) * Math.PI * 2,
           sx: s * (0.85 + hash2d(ix, iz, 306) * 0.5),

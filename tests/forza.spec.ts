@@ -21,7 +21,9 @@ test('forza feel stress + screenshots', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console.error: ' + m.text()); });
-  await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
+  // Software-GL headless is ~4x slower at high quality; run scenarios on 'low' (override with Q=high) and measure both presets for FPS.
+  const Q = process.env.Q ?? 'low';
+  await page.goto('http://127.0.0.1:4173/?quality=' + Q, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => { const g = (window as any).__AUTOSPIEL__; return !!g && g.frameCount > 30; }, { timeout: 30_000 });
   await page.click('#game-canvas');
   const r: Record<string, unknown> = {};
@@ -36,6 +38,20 @@ test('forza feel stress + screenshots', async ({ page }) => {
   await page.evaluate(() => { const g = (window as any).__AUTOSPIEL__; g.vehicle.state.x = -86; g.vehicle.state.z = -40; g.requestReset(); });
   await page.waitForTimeout(900);
   await page.screenshot({ path: path.join(QA, 'cliffs_vista.png') });
+  // (v2) hero car close-up: freeze the chase rig, place a front-3/4 camera at car height
+  await reset(page);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const g = (window as any).__AUTOSPIEL__; const v = g.vehicle.state;
+    g.cameraRig.update = () => {};
+    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+    g.camera.position.set(v.x + fx * 4.2 + fz * 3.0, v.y + 1.05, v.z + fz * 4.2 - fx * 3.0);
+    g.camera.fov = 40; g.camera.updateProjectionMatrix();
+    g.camera.lookAt(v.x + fx * 0.3, v.y + 0.55, v.z + fz * 0.3);
+  });
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: path.join(QA, 'car_closeup.png') });
+  await page.evaluate(() => { const g = (window as any).__AUTOSPIEL__; delete g.cameraRig.update; g.camera.fov = 60; g.camera.updateProjectionMatrix(); });
   await reset(page);
   await page.evaluate(() => { const g = (window as any).__AUTOSPIEL__; g.vehicle.state.x = 0; g.vehicle.state.z = -30; g.requestReset(); });
   await page.waitForTimeout(300);
@@ -119,6 +135,14 @@ test('forza feel stress + screenshots', async ({ page }) => {
   for (let i = 0; i < 5; i++) { await page.waitForTimeout(1000); fps.push(await page.evaluate(() => (window as any).__AUTOSPIEL__.lastFps)); }
   await page.keyboard.up('KeyW');
   r.fps = { avg: fps.reduce((a, b) => a + b, 0) / fps.length, samples: fps };
+  const other = Q === 'low' ? 'high' : 'low';
+  await page.evaluate((q) => (window as any).__AUTOSPIEL__.setQuality(q), other);
+  await reset(page);
+  await page.keyboard.down('KeyW');
+  const fps2: number[] = [];
+  for (let i = 0; i < 5; i++) { await page.waitForTimeout(1000); fps2.push(await page.evaluate(() => (window as any).__AUTOSPIEL__.lastFps)); }
+  await page.keyboard.up('KeyW');
+  r.fpsByQuality = { [Q]: r.fps, [other]: { avg: fps2.reduce((a, b) => a + b, 0) / fps2.length, samples: fps2 } };
   r.errors = errors;
   fs.writeFileSync(path.join(QA, 'forza-report.json'), JSON.stringify(r, null, 2));
   console.log(JSON.stringify(r));

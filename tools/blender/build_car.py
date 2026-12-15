@@ -40,7 +40,7 @@ def lerp_tab(tab, f):
             return tuple(a[k] + (b[k] - a[k]) * t for k in range(1, len(a)))
     return tab[-1][1:]
 
-def loft(name, tab, fmin, fmax, stations, ring, n_exp, top_ratio, material):
+def loft(name, tab, fmin, fmax, stations, ring, n_exp, top_ratio, material, END_REAR=0.25, END_FRONT=0.25):
     # tab rows: (f, halfWidth, bottom, top)
     bm = bmesh.new()
     rings = []
@@ -48,7 +48,8 @@ def loft(name, tab, fmin, fmax, stations, ring, n_exp, top_ratio, material):
     for idx, f in enumerate(fs):
         W, B, T = lerp_tab(tab, f)
         end = 1.0
-        if idx == 0 or idx == stations - 1: end = 0.25
+        if idx == 0: end = END_REAR
+        if idx == stations - 1: end = END_FRONT
         mid = (B + T) / 2; hh = (T - B) / 2 * end
         r = []
         for k in range(ring):
@@ -88,19 +89,19 @@ def smooth(ob, angle=40):
 
 FA, RA, HT, R = 1.22, -1.33, 0.79, 0.33
 
-body_tab = [
- (-2.30, 0.78, 0.34, 0.76),
- (-2.18, 0.88, 0.24, 0.86),
- (-1.85, 0.935, 0.18, 0.90),
- (-1.30, 0.945, 0.16, 0.90),
- (-0.50, 0.915, 0.15, 0.87),
- ( 0.60, 0.92, 0.15, 0.84),
- ( 1.30, 0.935, 0.15, 0.77),
- ( 1.85, 0.90, 0.17, 0.67),
- ( 2.08, 0.82, 0.22, 0.58),
- ( 2.20, 0.68, 0.30, 0.50),
+body_tab = [  # -Y = nose (low, pointed), +Y = Kamm tail (tall, flat)
+ (-2.20, 0.680, 0.30, 0.50),
+ (-2.08, 0.820, 0.22, 0.58),
+ (-1.85, 0.900, 0.17, 0.67),
+ (-1.30, 0.935, 0.15, 0.77),
+ (-0.60, 0.920, 0.15, 0.84),
+ ( 0.50, 0.915, 0.15, 0.87),
+ ( 1.30, 0.945, 0.16, 0.90),
+ ( 1.85, 0.935, 0.18, 0.90),
+ ( 2.20, 0.900, 0.24, 0.87),
+ ( 2.30, 0.860, 0.30, 0.84),
 ]
-body = loft('BodyShell', body_tab, -2.30, 2.20, 46, 36, 3.8, 0.84, M['Paint'])
+body = loft('BodyShell', body_tab, -2.20, 2.30, 46, 36, 3.8, 0.84, M['Paint'], END_REAR=0.3, END_FRONT=0.8)
 sub = body.modifiers.new('sub', 'SUBSURF'); sub.levels = 1; apply_mod(body, sub)
 # wheel arches
 for (x, f) in [(HT, FA), (-HT, FA), (HT, RA), (-HT, RA)]:
@@ -129,9 +130,17 @@ def add(prim, mat_name, **kw):
     o = bpy.context.active_object
     o.data.materials.append(M[mat_name]); parts.append(o); return o
 
+from mathutils import Vector
+bpy.context.view_layer.update()
+_dg = bpy.context.evaluated_depsgraph_get()
+def nose_y(x, z):
+    """Front surface Y of the body shell at (x, z), via a ray cast from ahead of the car."""
+    ok, loc, nrm, idx, obj, mx = bpy.context.scene.ray_cast(_dg, Vector((x, -4.0, z)), Vector((0, 1, 0)))
+    assert ok and obj.name.startswith('BodyShell'), (x, z, ok, obj.name if obj else None)
+    return loc.y
 for sx in (1, -1):
-    h = add('primitive_uv_sphere_add', 'HeadLight', segments=24, ring_count=12, radius=1, location=(sx * 0.6, -1.97, 0.575))
-    h.scale = (0.22, 0.15, 0.04); h.rotation_euler = (math.radians(-20), 0, math.radians(-sx * 10))
+    h = add('primitive_uv_sphere_add', 'HeadLight', segments=24, ring_count=12, radius=1, location=(sx * 0.58, nose_y(sx * 0.58, 0.55) + 0.06, 0.55))
+    h.scale = (0.24, 0.2, 0.07); h.rotation_euler = (math.radians(-20), 0, math.radians(-sx * 10))
     t = add('primitive_cube_add', 'TailLight', size=1, location=(sx * 0.5, 2.13, 0.74))
     t.scale = (0.46, 0.08, 0.06)
     bv = t.modifiers.new('bv', 'BEVEL'); bv.width = 0.02; bv.segments = 3
@@ -139,9 +148,9 @@ for sx in (1, -1):
     m.scale = (0.11, 0.06, 0.06)
     arm = add('primitive_cube_add', 'Trim', size=1, location=(sx * 0.86, -0.6, 0.87)); arm.scale = (0.12, 0.03, 0.025)
     e = add('primitive_cylinder_add', 'Chrome', vertices=20, radius=0.045, depth=0.14, location=(sx * 0.42, 2.16, 0.27), rotation=(math.pi / 2, 0, 0))
-g = add('primitive_cube_add', 'Trim', size=1, location=(0, -2.06, 0.36)); g.scale = (0.95, 0.1, 0.14)
+g = add('primitive_cube_add', 'Trim', size=1, location=(0, -2.17, 0.34)); g.scale = (0.9, 0.1, 0.13)
 gb = g.modifiers.new('bv', 'BEVEL'); gb.width = 0.03; gb.segments = 2
-sp = add('primitive_cube_add', 'Trim', size=1, location=(0, -1.98, 0.17)); sp.scale = (1.45, 0.22, 0.025)
+sp = add('primitive_cube_add', 'Trim', size=1, location=(0, -2.08, 0.17)); sp.scale = (1.45, 0.22, 0.025)
 df = add('primitive_cube_add', 'Trim', size=1, location=(0, 2.05, 0.24)); df.scale = (1.2, 0.22, 0.1)
 for sx in (1, -1):
     sk = add('primitive_cube_add', 'Trim', size=1, location=(sx * 0.8, -0.05, 0.2)); sk.scale = (0.08, 1.5, 0.05)

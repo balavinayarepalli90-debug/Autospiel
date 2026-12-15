@@ -76,7 +76,7 @@ export const STEERING = {
 export const PEDALS = {
   throttleRise: 7.0,
   throttleFall: 10.0,
-  brakeRise: 6.0,
+  brakeRise: 9.0,
   brakeFall: 9.0,
   /** Brake force = pedal^exponent × max → soft initial bite, strong at full travel. */
   brakeCurveExponent: 1.35,
@@ -86,7 +86,7 @@ export const PEDALS = {
 
 export const BRAKES = {
   /** Total foot-brake demand at full pedal, as a multiple of m·g (ABS caps actual decel). */
-  maxForceG: 1.03,
+  maxForceG: 1.08,
   frontBias: 0.66,
   /** ABS: fraction of each wheel's longitudinal capacity the foot brake may use. */
   absFrontLimit: 0.92,
@@ -145,12 +145,12 @@ export const WEIGHT_TRANSFER = {
 
 /** Torque (Nm) vs normalized rpm 0..1 (idle → redline) — ~265 kW peak sports coupe. */
 export const TORQUE_CURVE = [
-  { rpmNorm: 0.0, torque: 165 },
-  { rpmNorm: 0.2, torque: 245 },
-  { rpmNorm: 0.45, torque: 330 },
-  { rpmNorm: 0.7, torque: 375 },
-  { rpmNorm: 0.86, torque: 365 },
-  { rpmNorm: 1.0, torque: 315 },
+  { rpmNorm: 0.0, torque: 160 },
+  { rpmNorm: 0.2, torque: 236 },
+  { rpmNorm: 0.45, torque: 320 },
+  { rpmNorm: 0.7, torque: 365 },
+  { rpmNorm: 0.86, torque: 356 },
+  { rpmNorm: 1.0, torque: 308 },
 ] as const;
 
 export const DRIVETRAIN = {
@@ -467,10 +467,10 @@ export const WORLD = {
   skyGround: '#7d816c',
   sunDirection: { x: 0.55, y: 0.42, z: -0.72 },
   sunColor: 0xffe4be,
-  sunIntensity: 3.0,
+  sunIntensity: 3.4,
   hemiSky: 0xc2d8ee,
   hemiGround: 0x5d5440,
-  hemiIntensity: 0.65,
+  hemiIntensity: 0.55,
   envIntensity: 0.65,
   fogColor: 0xd6cdb8,
   fogDensity: 0.0022,
@@ -483,7 +483,7 @@ export const WORLD = {
   shadowNormalBias: 0.035,
   shadowRadius: 2.5,
   /** Texture tiling in metres per repeat. */
-  asphaltTileM: 6,
+  asphaltTileM: 3.5,
   gravelTileM: 3,
   groundTileM: 10,
   dirtTileM: 7.5,
@@ -522,8 +522,8 @@ export const WORLD = {
   coastHillFade: 110,
   seaLevel: -9,
   seabed: -22,
-  grassColor: 0x5c693c,
-  dryGrassColor: 0x9b8959,
+  grassColor: 0x6c7a40,
+  dryGrassColor: 0xa8955c,
   dirtColor: 0x7d6b52,
   rockColor: 0x6f685f,
   cliffRockColor: 0x5b544c,
@@ -596,6 +596,10 @@ export const TERRAIN = {
   detailNoiseScale: 0.042,
   macroColorStrength: 0.14,
   antiTileScale: 0.618,
+  /** Mean linear luminance of the ground albedo (normalises its detail to ~1). */
+  groundLumMean: 0.24,
+  /** Multiplier on the gravel shoulder albedo (photo is brighter than in-situ gravel). */
+  shoulderTint: 0xa8a39a,
   dirtSlopeMin: 0.1,
   dirtSlopeMax: 0.36,
   /** Road wear shader: tyre-polish wheel tracks + sparse bitumen repair patches. */
@@ -619,10 +623,12 @@ export const TERRAIN = {
   rockMaxSlope: 0.48,
   nearTreeRangeM: 175,
   farTreeRangeM: 460,
-  nearTreeCount: 220,
-  farTreeCount: 220,
-  bushCount: 280,
+  nearTreeCount: 360,
+  farTreeCount: 380,
+  bushCount: 440,
   rockCount: 240,
+  /** Fraction of a boulder's scale sunk below the terrain sample. */
+  rockBuryFrac: 0.15,
   treeGridStepM: 14,
   bushGridStepM: 13,
   rockGridStepM: 16,
