@@ -3,22 +3,36 @@ import {
   BufferGeometry,
   CatmullRomCurve3,
   Color,
+  ConeGeometry,
+  CylinderGeometry,
   DoubleSide,
   Float32BufferAttribute,
   Group,
+  IcosahedronGeometry,
   InstancedMesh,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
   PlaneGeometry,
   Quaternion,
+  RepeatWrapping,
   Vector2,
   Vector3,
   type Texture,
 } from 'three';
-import { TRACK, WORLD } from '../physics/vehicleConfig';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Water } from 'three/addons/objects/Water.js';
+import {
+  QUALITY,
+  TERRAIN,
+  TRACK,
+  WATER,
+  WORLD,
+  type QualityPreset,
+} from '../physics/vehicleConfig';
 import type { LoadedTextures } from '../assets/AssetLoader';
 
 export function buildCoastalSpline(): CatmullRomCurve3 {
@@ -51,6 +65,20 @@ interface Frames {
   n: Vector3[];
   dist: number[];
   length: number;
+}
+
+interface TerrainGrid {
+  size: number;
+  segs: number;
+  cx: number;
+  cz: number;
+  heights: Float32Array;
+  normalsY: Float32Array;
+}
+
+interface VegInstancedLayer {
+  mesh: InstancedMesh;
+  fullCount: number;
 }
 
 function buildFrames(curve: CatmullRomCurve3, spacing: number): Frames {
@@ -102,7 +130,6 @@ function sweptStrip(
         uv.push(lat / tileM, f.dist[j]! / tileM);
       }
     }
-    // a=j0 latA, b=j0 latB, c=j1 latA, d=j1 latB
     idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
     v += 4;
   }
@@ -111,7 +138,6 @@ function sweptStrip(
   geo.setAttribute('uv', new Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
   geo.computeVertexNormals();
-  // Winding must face up (front side visible from above) whichever side the strip is on.
   const nrm = geo.getAttribute('normal');
   let sumY = 0;
   for (let k = 0; k < nrm.count; k++) sumY += nrm.getY(k);
@@ -133,7 +159,6 @@ function buildWBeam(f: Frames, side: 1 | -1): BufferGeometry {
   const hi = WORLD.railHeightHigh;
   const b = WORLD.railBulge;
   const q = (hi - lo) / 4;
-  // [height, inward offset toward the road]
   const profile: [number, number][] = [
     [lo, 0],
     [lo + q, b],
@@ -169,6 +194,13 @@ function buildWBeam(f: Frames, side: 1 | -1): BufferGeometry {
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
+}
+
+function hash2d(ix: number, iz: number, seed: number): number {
+  let h = (ix * 374761393 + iz * 668265263 + seed * 1442695041) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967295;
 }
 
 function valueNoise2(x: number, z: number): number {
@@ -209,26 +241,206 @@ function coastDistance(x: number, z: number): number {
   return Math.min(x - WORLD.coastX, z - WORLD.coastZ) + wobble;
 }
 
+/** Bilinear lookup into the built terrain heightfield grid. */
+function sampleTerrainGrid(
+  grid: TerrainGrid,
+  x: number,
+  z: number,
+): { y: number; slope: number } | null {
+  const half = grid.size * 0.5;
+  const u = ((x - (grid.cx - half)) / grid.size) * grid.segs;
+  const v = ((z - (grid.cz - half)) / grid.size) * grid.segs;
+  if (u < 1 || v < 1 || u >= grid.segs - 1 || v >= grid.segs - 1) return null;
+
+  const ix = Math.floor(u);
+  const iz = Math.floor(v);
+  const fx = u - ix;
+  const fz = v - iz;
+  const stride = grid.segs + 1;
+  const i00 = iz * stride + ix;
+  const i10 = i00 + 1;
+  const i01 = i00 + stride;
+  const i11 = i01 + 1;
+
+  const y =
+    grid.heights[i00]! * (1 - fx) * (1 - fz) +
+    grid.heights[i10]! * fx * (1 - fz) +
+    grid.heights[i01]! * (1 - fx) * fz +
+    grid.heights[i11]! * fx * fz;
+
+  const ny =
+    grid.normalsY[i00]! * (1 - fx) * (1 - fz) +
+    grid.normalsY[i10]! * fx * (1 - fz) +
+    grid.normalsY[i01]! * (1 - fx) * fz +
+    grid.normalsY[i11]! * fx * fz;
+
+  return { y, slope: Math.max(0, 1 - ny) };
+}
+
+/** Exact nearest horizontal distance to the track spline frames. */
+function minDistToRoad(f: Frames, x: number, z: number): number {
+  let bestSq = Infinity;
+  for (let i = 0; i < f.count; i++) {
+    const p = f.p[i]!;
+    const dx = x - p.x;
+    const dz = z - p.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestSq) bestSq = d2;
+  }
+  return Math.sqrt(bestSq);
+}
+
+/** Build a merged 3-tier coastal pine / cypress crown geometry (1 draw call via InstancedMesh). */
+function buildPineCrownGeometry(): BufferGeometry {
+  const tier1 = new ConeGeometry(1.45, 2.5, 7, 1);
+  tier1.translate(0, 2.45, 0);
+  const tier2 = new ConeGeometry(1.12, 2.3, 7, 1);
+  tier2.translate(0, 3.65, 0);
+  const tier3 = new ConeGeometry(0.72, 1.9, 6, 1);
+  tier3.translate(0, 4.85, 0);
+
+  const merged = mergeGeometries([tier1, tier2, tier3], false);
+  tier1.dispose();
+  tier2.dispose();
+  tier3.dispose();
+  if (!merged) throw new Error('Failed to merge pine crown geometry');
+  merged.computeVertexNormals();
+  return merged;
+}
+
+/** Jittered low-poly organic rock or bush geometry (deterministic vertex displacement). */
+function buildJitteredBlobGeometry(
+  radius: number,
+  detail: number,
+  scaleY: number,
+  jitter: number,
+  seed: number,
+): BufferGeometry {
+  const geo = new IcosahedronGeometry(radius, detail);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    // Hash quantised vertex direction so shared vertices displace identically.
+    const qx = Math.round(vx * 100);
+    const qy = Math.round(vy * 100);
+    const qz = Math.round(vz * 100);
+    const n = hash2d(qx * 31 + qy, qz * 17 + qy, seed);
+    const k = 1 - jitter * 0.5 + n * jitter;
+    pos.setXYZ(i, vx * k, vy * k * scaleY, vz * k);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Create weathered asphalt material with tyre-polish lanes, bitumen repair patches and dusty edges. */
+function buildRoadMaterial(tex: LoadedTextures): MeshStandardMaterial {
+  const mat = new MeshStandardMaterial({
+    map: tex.asphaltAlbedo,
+    roughnessMap: tex.asphaltRoughness,
+    normalMap: tex.asphaltNormal,
+    normalScale: new Vector2(0.75, 0.75),
+    roughness: 1.0,
+    metalness: 0.0,
+  });
+  const edgeDustColor = new Color(TERRAIN.edgeDustColor);
+  mat.customProgramCacheKey = () => 'autospiel-road-wear-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uEdgeDustColor = { value: edgeDustColor };
+    shader.defines = {
+      ...shader.defines,
+      ASPHALT_TILE_M: WORLD.asphaltTileM.toFixed(3),
+      ROAD_HALF_W: TRACK.roadHalfWidth.toFixed(3),
+      LANE_CENTER: TERRAIN.laneCenterOffset.toFixed(3),
+      WHEEL_HALF_SPAN: TERRAIN.wheelTrackHalfSpan.toFixed(3),
+      WHEEL_TRACK_W: TERRAIN.wheelTrackWidth.toFixed(3),
+      WHEEL_DARKEN: TERRAIN.wheelTrackDarken.toFixed(3),
+      WHEEL_ROUGH_SCALE: TERRAIN.wheelTrackRoughnessScale.toFixed(3),
+      PATCH_BLOCK_M: TERRAIN.patchBlockLengthM.toFixed(3),
+      PATCH_PROB: TERRAIN.patchProbability.toFixed(3),
+      PATCH_DARKEN: TERRAIN.patchDarken.toFixed(3),
+      EDGE_DUST_W: TERRAIN.edgeDustWidth.toFixed(3),
+      EDGE_DUST_STR: TERRAIN.edgeDustStrength.toFixed(3),
+    };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vRoadCoords;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvRoadCoords = uv * ASPHALT_TILE_M;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform vec3 uEdgeDustColor;
+varying vec2 vRoadCoords;
+void computeRoadWear(vec2 rc, out float trackWear, out float patchMask, out float seamMask, out float edgeDust) {
+  float absLat = abs(rc.x);
+  float dIn = (absLat - (LANE_CENTER - WHEEL_HALF_SPAN)) / WHEEL_TRACK_W;
+  float dOut = (absLat - (LANE_CENTER + WHEEL_HALF_SPAN)) / WHEEL_TRACK_W;
+  float tWear = clamp(exp(-dIn * dIn) + exp(-dOut * dOut), 0.0, 1.0);
+  float wearMod = 0.78 + 0.22 * sin(rc.y * 0.055) * cos(rc.y * 0.021);
+  trackWear = tWear * wearMod;
+
+  float blockIdx = floor(rc.y / PATCH_BLOCK_M);
+  float h1 = fract(sin(blockIdx * 127.1 + 31.7) * 43758.5453);
+  float h2 = fract(sin(blockIdx * 269.5 + 183.3) * 43758.5453);
+  float h3 = fract(sin(blockIdx * 419.2 + 71.1) * 43758.5453);
+  patchMask = 0.0;
+  seamMask = 0.0;
+  if (h1 < PATCH_PROB) {
+    float pLat = (h2 * 2.0 - 1.0) * (ROAD_HALF_W - 1.65);
+    float pHalfW = 0.85 + h3 * 0.75;
+    float pStart = (0.12 + h2 * 0.35) * PATCH_BLOCK_M;
+    float pLen = 3.2 + h3 * 4.5;
+    float localY = mod(rc.y, PATCH_BLOCK_M);
+    float dx = abs(rc.x - pLat) - pHalfW;
+    float dy = max(pStart - localY, localY - (pStart + pLen));
+    float sd = max(dx, dy);
+    patchMask = 1.0 - smoothstep(-0.08, 0.04, sd);
+    seamMask = (1.0 - smoothstep(0.0, 0.09, abs(sd))) * 0.45;
+  }
+  edgeDust = smoothstep(ROAD_HALF_W - EDGE_DUST_W, ROAD_HALF_W, absLat) * EDGE_DUST_STR;
+}`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+float rwTrack, rwPatch, rwSeam, rwDust;
+computeRoadWear(vRoadCoords, rwTrack, rwPatch, rwSeam, rwDust);
+diffuseColor.rgb *= (1.0 - rwTrack * WHEEL_DARKEN);
+diffuseColor.rgb *= (1.0 - rwPatch * PATCH_DARKEN - rwSeam * 0.35);
+diffuseColor.rgb = mix(diffuseColor.rgb, uEdgeDustColor, rwDust);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor *= mix(1.0, WHEEL_ROUGH_SCALE, rwTrack);
+roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.86, rwPatch);
+roughnessFactor = mix(roughnessFactor, 0.98, rwDust);`,
+      );
+  };
+  return mat;
+}
+
 export class TrackBuilder {
   readonly group = new Group();
   readonly curve: CatmullRomCurve3;
-  private readonly seaNormal: Texture;
+
+  private readonly tex: LoadedTextures;
+  private readonly fresnelNormalMap: Texture;
+  private readonly fresnelWater: Mesh;
+  private reflectiveWater: Water | null = null;
+  private reflectiveWaterTexSize = 0;
+  private readonly vegLayers: VegInstancedLayer[] = [];
   private readonly disposables: { dispose(): void }[] = [];
 
-  constructor(tex: LoadedTextures) {
+  constructor(tex: LoadedTextures, quality: QualityPreset = QUALITY.presets[QUALITY.defaultPreset]) {
+    this.tex = tex;
     this.curve = buildCoastalSpline();
     const f = buildFrames(this.curve, 1.5);
     const hw = TRACK.roadHalfWidth;
 
-    /* ---------- road ---------- */
-    const roadMat = new MeshStandardMaterial({
-      map: tex.asphaltAlbedo,
-      roughnessMap: tex.asphaltRoughness,
-      normalMap: tex.asphaltNormal,
-      normalScale: new Vector2(0.6, 0.6),
-      roughness: 1.0,
-      metalness: 0.0,
-    });
+    /* ---------- road with wear shader ---------- */
+    const roadMat = buildRoadMaterial(tex);
     const road = new Mesh(sweptStrip(f, -hw, hw, roadY, WORLD.asphaltTileM), roadMat);
     road.receiveShadow = true;
     this.group.add(road);
@@ -259,7 +471,7 @@ export class TrackBuilder {
     /* ---------- markings: solid edge lines + dashed centre ---------- */
     const lineMat = new MeshStandardMaterial({
       color: 0xe9e4d8,
-      roughness: 0.6,
+      roughness: 0.62,
       metalness: 0.0,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -321,31 +533,52 @@ export class TrackBuilder {
     posts.receiveShadow = true;
     this.group.add(posts);
 
-    /* ---------- terrain, sea, distant mountains ---------- */
-    this.group.add(this.buildTerrain(f, tex));
+    /* ---------- terrain, instanced vegetation/rocks, water, distant mountains ---------- */
+    const { mesh: terrainMesh, grid } = this.buildTerrain(f, tex);
+    this.group.add(terrainMesh);
 
-    this.seaNormal = tex.seaNormal;
-    const seaRepeat = 6000 / WORLD.waterTileM;
-    this.seaNormal.repeat.set(seaRepeat, seaRepeat);
-    const water = new Mesh(
-      new PlaneGeometry(6000, 6000),
-      new MeshStandardMaterial({
-        color: WORLD.waterColor,
-        roughness: WORLD.waterRoughness,
-        metalness: 0.0,
-        normalMap: this.seaNormal,
-        normalScale: new Vector2(0.35, 0.35),
+    this.buildVegetationAndRocks(f, grid, tex);
+
+    // Ensure seaNormal uses RepeatWrapping for both Water and Fresnel modes.
+    tex.seaNormal.wrapS = RepeatWrapping;
+    tex.seaNormal.wrapT = RepeatWrapping;
+
+    // Cloned texture handle for Fresnel water repeat/offset without mutating shared seaNormal.
+    this.fresnelNormalMap = tex.seaNormal.clone();
+    this.fresnelNormalMap.wrapS = RepeatWrapping;
+    this.fresnelNormalMap.wrapT = RepeatWrapping;
+    const seaRepeat = WATER.planeSize / WORLD.waterTileM;
+    this.fresnelNormalMap.repeat.set(seaRepeat, seaRepeat);
+    this.fresnelNormalMap.needsUpdate = true;
+
+    this.fresnelWater = new Mesh(
+      new PlaneGeometry(WATER.planeSize, WATER.planeSize),
+      new MeshPhysicalMaterial({
+        color: WATER.fresnelColor,
+        roughness: WATER.fresnelRoughness,
+        metalness: WATER.fresnelMetalness,
+        clearcoat: WATER.fresnelClearcoat,
+        clearcoatRoughness: WATER.fresnelClearcoatRoughness,
+        ior: 1.333,
+        reflectivity: 0.9,
+        envMapIntensity: WATER.fresnelEnvIntensity,
+        normalMap: this.fresnelNormalMap,
+        normalScale: new Vector2(WATER.fresnelNormalScale, WATER.fresnelNormalScale),
       }),
     );
-    water.rotation.x = -Math.PI / 2;
-    water.position.set(WORLD.terrainCentre.x, WORLD.seaLevel, WORLD.terrainCentre.z);
-    this.group.add(water);
+    this.fresnelWater.rotation.x = -Math.PI / 2;
+    this.fresnelWater.position.set(WORLD.terrainCentre.x, WORLD.seaLevel, WORLD.terrainCentre.z);
+    this.fresnelWater.userData.skipAO = true;
+    this.group.add(this.fresnelWater);
 
     this.group.add(this.buildMountains());
+
+    this.setQuality(quality);
 
     const seen = new Set<{ dispose(): void }>();
     this.group.traverse((o) => {
       if (o instanceof Mesh || o instanceof InstancedMesh) {
+        if (o === this.reflectiveWater) return; // managed explicitly in disposeReflectiveWater
         seen.add(o.geometry);
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         for (const m of mats) seen.add(m);
@@ -354,24 +587,104 @@ export class TrackBuilder {
     this.disposables.push(...seen);
   }
 
-  /** Slow swell drift on the sea normal map. */
+  private ensureReflectiveWater(texSize: number): Water {
+    if (this.reflectiveWater && this.reflectiveWaterTexSize === texSize) {
+      return this.reflectiveWater;
+    }
+    this.disposeReflectiveWater();
+
+    const sunDir = new Vector3(
+      WORLD.sunDirection.x,
+      WORLD.sunDirection.y,
+      WORLD.sunDirection.z,
+    ).normalize();
+
+    const waterGeo = new PlaneGeometry(WATER.planeSize, WATER.planeSize);
+    const water = new Water(waterGeo, {
+      textureWidth: texSize,
+      textureHeight: texSize,
+      waterNormals: this.tex.seaNormal,
+      sunDirection: sunDir,
+      sunColor: WORLD.sunColor,
+      waterColor: WATER.deepColor,
+      distortionScale: WATER.distortionScale,
+      fog: true,
+    });
+    const sizeUniform = water.material.uniforms['size'];
+    if (sizeUniform) sizeUniform.value = WATER.reflectiveSize;
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(WORLD.terrainCentre.x, WORLD.seaLevel, WORLD.terrainCentre.z);
+    water.userData.skipAO = true;
+
+    // Skip planar mirror reflection during scene.overrideMaterial passes (e.g. GTAO depth/normal).
+    const origBeforeRender = water.onBeforeRender;
+    water.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
+      if (scene.overrideMaterial !== null) return;
+      origBeforeRender.call(water, renderer, scene, camera, geometry, material, group);
+    };
+
+    this.group.add(water);
+    this.reflectiveWater = water;
+    this.reflectiveWaterTexSize = texSize;
+    return water;
+  }
+
+  private disposeReflectiveWater(): void {
+    if (!this.reflectiveWater) return;
+    this.group.remove(this.reflectiveWater);
+    const mirrorTex = this.reflectiveWater.material.uniforms['mirrorSampler']?.value as
+      | Texture
+      | undefined;
+    mirrorTex?.dispose();
+    this.reflectiveWater.geometry.dispose();
+    this.reflectiveWater.material.dispose();
+    this.reflectiveWater = null;
+    this.reflectiveWaterTexSize = 0;
+  }
+
+  /** Apply quality preset cheaply at boot or runtime (vegetation density + water type). */
+  setQuality(preset: QualityPreset): void {
+    for (const layer of this.vegLayers) {
+      layer.mesh.count = Math.max(0, Math.round(layer.fullCount * preset.vegetationDensity));
+    }
+
+    if (preset.waterType === 'reflective') {
+      const rw = this.ensureReflectiveWater(preset.waterTextureSize);
+      rw.visible = true;
+      this.fresnelWater.visible = false;
+    } else {
+      if (this.reflectiveWater) this.reflectiveWater.visible = false;
+      this.fresnelWater.visible = true;
+    }
+  }
+
+  /** Animate ocean ripples (Water time uniform on high, normal scroll on low). */
   update(dt: number): void {
-    this.seaNormal.offset.x += dt * 0.004;
-    this.seaNormal.offset.y += dt * 0.0025;
+    if (this.reflectiveWater && this.reflectiveWater.visible) {
+      const timeUniform = this.reflectiveWater.material.uniforms['time'];
+      if (timeUniform) {
+        timeUniform.value = (timeUniform.value as number) + dt * WATER.timeScale;
+      }
+    } else if (this.fresnelWater.visible) {
+      this.fresnelNormalMap.offset.x += dt * WATER.fresnelDriftX;
+      this.fresnelNormalMap.offset.y += dt * WATER.fresnelDriftY;
+    }
   }
 
   dispose(): void {
+    this.disposeReflectiveWater();
+    this.fresnelNormalMap.dispose();
     for (const d of this.disposables) d.dispose();
   }
 
-  private buildTerrain(f: Frames, tex: LoadedTextures): Mesh {
+  private buildTerrain(f: Frames, tex: LoadedTextures): { mesh: Mesh; grid: TerrainGrid } {
     const size = WORLD.terrainSize;
     const segs = WORLD.terrainSegments;
     const geo = new PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
     geo.translate(WORLD.terrainCentre.x, 0, WORLD.terrainCentre.z);
 
-    // Coarse spline samples (every ~4.5 m) for nearest-road distance.
+    // Coarse spline samples (every ~4.5 m) for fast heightfield road-flatten blending.
     const sx: number[] = [];
     const sy: number[] = [];
     const sz: number[] = [];
@@ -380,8 +693,11 @@ export class TrackBuilder {
       sy.push(f.p[i]!.y);
       sz.push(f.p[i]!.z);
     }
+
     const posAttr = geo.getAttribute('position');
-    const rockW = new Float32Array(posAttr.count);
+    const heights = new Float32Array(posAttr.count);
+    const coastCliff = new Float32Array(posAttr.count);
+
     for (let v = 0; v < posAttr.count; v++) {
       const x = posAttr.getX(v);
       const z = posAttr.getZ(v);
@@ -407,72 +723,471 @@ export class TrackBuilder {
       const landF = d < WORLD.terrainFlatBand + 2 ? 1 : smoothstep(0, WORLD.cliffWidth, c);
       const h = WORLD.seabed + (land - WORLD.seabed) * landF;
       posAttr.setY(v, h);
+      heights[v] = h;
+      // Stronger coastal cliff band within cliffBandWidth of the shoreline.
+      coastCliff[v] = 1 - smoothstep(0, WORLD.cliffBandWidth, Math.max(0, c));
     }
     geo.computeVertexNormals();
 
     const nrm = geo.getAttribute('normal');
-    const colors = new Float32Array(posAttr.count * 3);
-    const grass = new Color(WORLD.grassColor);
-    const dry = new Color(WORLD.dryGrassColor);
-    const rock = new Color(WORLD.rockColor);
-    const sand = new Color(WORLD.sandColor);
-    const col = new Color();
+    const normalsY = new Float32Array(posAttr.count);
     for (let v = 0; v < posAttr.count; v++) {
-      const x = posAttr.getX(v);
-      const y = posAttr.getY(v);
-      const z = posAttr.getZ(v);
-      const slope = 1 - nrm.getY(v);
-      col.copy(grass).lerp(dry, fbm2(x * 0.02, z * 0.02, 3));
-      const shore = 1 - smoothstep(WORLD.seaLevel + 0.5, WORLD.seaLevel + 3, y);
-      col.lerp(sand, shore);
-      const r = smoothstep(WORLD.rockSlopeStart * 0.5, WORLD.rockSlopeFull * 0.5, slope);
-      rockW[v] = r;
-      col.lerp(rock, r * 0.4);
-      colors[v * 3] = col.r;
-      colors[v * 3 + 1] = col.g;
-      colors[v * 3 + 2] = col.b;
+      normalsY[v] = nrm.getY(v);
     }
-    geo.setAttribute('color', new Float32BufferAttribute(colors, 3));
-    geo.setAttribute('rockW', new Float32BufferAttribute(rockW, 1));
 
-    // World-scaled UVs for the ground detail texture.
+    geo.setAttribute('coastCliff', new Float32BufferAttribute(coastCliff, 1));
+
+    // World-scaled UVs for primary ground texture.
     const uvAttr = geo.getAttribute('uv');
     for (let v = 0; v < uvAttr.count; v++) {
       uvAttr.setXY(v, posAttr.getX(v) / WORLD.groundTileM, posAttr.getZ(v) / WORLD.groundTileM);
     }
 
-    // Lambert: matte ground needs no specular; this halves fill cost on the largest surface.
+    // Lambert matte terrain with multi-layer anti-tiled splat shading (grass / dry grass / dirt / sand / cliff rock).
     const mat = new MeshLambertMaterial({
       map: tex.groundAlbedo,
-      vertexColors: true,
     });
-    const rockMap = tex.rockCliffAlbedo;
-    // Slope-weighted rock layer for cliffs (rock texture blended over the ground layer).
+    const grassCol = new Color(WORLD.grassColor);
+    const dryGrassCol = new Color(WORLD.dryGrassColor);
+    const dirtCol = new Color(WORLD.dirtColor);
+    const rockCol = new Color(WORLD.rockColor);
+    const cliffRockCol = new Color(WORLD.cliffRockColor);
+    const sandCol = new Color(WORLD.sandColor);
+
+    mat.customProgramCacheKey = () => 'autospiel-terrain-splat-v2';
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms.rockMap = { value: rockMap };
-      shader.defines = { ...shader.defines, ROCK_UV_SCALE: WORLD.rockUvScale.toFixed(3) };
+      shader.uniforms.rockMap = { value: tex.rockCliffAlbedo };
+      shader.uniforms.dirtMap = { value: tex.gravelAlbedo };
+      shader.uniforms.uGrassColor = { value: grassCol };
+      shader.uniforms.uDryGrassColor = { value: dryGrassCol };
+      shader.uniforms.uDirtColor = { value: dirtCol };
+      shader.uniforms.uRockColor = { value: rockCol };
+      shader.uniforms.uCliffRockColor = { value: cliffRockCol };
+      shader.uniforms.uSandColor = { value: sandCol };
+
+      shader.defines = {
+        ...shader.defines,
+        DIRT_TILE_M: WORLD.dirtTileM.toFixed(3),
+        ROCK_TILE_M: WORLD.rockTileM.toFixed(3),
+        SEA_LEVEL_M: WORLD.seaLevel.toFixed(3),
+        ROCK_SLOPE_START: WORLD.rockSlopeStart.toFixed(3),
+        ROCK_SLOPE_FULL: WORLD.rockSlopeFull.toFixed(3),
+        CLIFF_ROCK_START: WORLD.cliffRockSlopeStart.toFixed(3),
+        CLIFF_ROCK_FULL: WORLD.cliffRockSlopeFull.toFixed(3),
+        DIRT_SLOPE_MIN: TERRAIN.dirtSlopeMin.toFixed(3),
+        DIRT_SLOPE_MAX: TERRAIN.dirtSlopeMax.toFixed(3),
+        MACRO_SCALE: TERRAIN.macroColorScale.toFixed(5),
+        DETAIL_SCALE: TERRAIN.detailNoiseScale.toFixed(5),
+        MACRO_STRENGTH: TERRAIN.macroColorStrength.toFixed(3),
+        ANTI_TILE_SCALE: TERRAIN.antiTileScale.toFixed(4),
+      };
+
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float rockW;\nvarying float vRockW;')
-        .replace('#include <common>', '#include <common>\nvarying vec2 vRockUv;')
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float coastCliff;
+varying vec2 vWorldXZ;
+varying float vWorldY;
+varying float vSlope;
+varying float vCoastCliff;`,
+        )
         .replace(
           '#include <begin_vertex>',
-          '#include <begin_vertex>\nvRockW = rockW;\nvRockUv = uv * ROCK_UV_SCALE;',
+          `#include <begin_vertex>
+vWorldXZ = position.xz;
+vWorldY = position.y;
+vSlope = clamp(1.0 - normal.y, 0.0, 1.0);
+vCoastCliff = coastCliff;`,
         );
+
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform sampler2D rockMap;\nvarying float vRockW;\nvarying vec2 vRockUv;',
+          `#include <common>
+uniform sampler2D rockMap;
+uniform sampler2D dirtMap;
+uniform vec3 uGrassColor;
+uniform vec3 uDryGrassColor;
+uniform vec3 uDirtColor;
+uniform vec3 uRockColor;
+uniform vec3 uCliffRockColor;
+uniform vec3 uSandColor;
+varying vec2 vWorldXZ;
+varying float vWorldY;
+varying float vSlope;
+varying float vCoastCliff;
+
+float tHash2(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float tNoise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(tHash2(i), tHash2(i + vec2(1.0, 0.0)), u.x),
+    mix(tHash2(i + vec2(0.0, 1.0)), tHash2(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+vec3 sampleAntiTile(sampler2D tex, vec2 uv, float phase) {
+  vec3 s1 = texture2D(tex, uv).rgb;
+  mat2 rot = mat2(0.7986355, -0.6018150, 0.6018150, 0.7986355);
+  vec2 uv2 = rot * (uv * ANTI_TILE_SCALE) + vec2(0.37, 0.71);
+  vec3 s2 = texture2D(tex, uv2).rgb;
+  return mix(s1, s2, 0.3 + 0.4 * phase);
+}`,
         )
         .replace(
           '#include <map_fragment>',
-          '#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, texture2D(rockMap, vRockUv).rgb, vRockW);',
+          `#ifdef USE_MAP
+float nMacro = tNoise2(vWorldXZ * MACRO_SCALE) * 0.65 + tNoise2(vWorldXZ * (MACRO_SCALE * 2.13) + 11.7) * 0.35;
+float nDetail = tNoise2(vWorldXZ * DETAIL_SCALE) * 0.65 + tNoise2(vWorldXZ * (DETAIL_SCALE * 2.31) + 5.3) * 0.35;
+
+vec3 groundTex = sampleAntiTile(map, vMapUv, nMacro);
+vec3 dirtTex = sampleAntiTile(dirtMap, vWorldXZ / DIRT_TILE_M, nDetail);
+vec3 rockTex = sampleAntiTile(rockMap, vWorldXZ / ROCK_TILE_M, nMacro);
+
+// Grass -> dry Mediterranean grass by macro noise, detail noise and hillside elevation
+float dryMix = smoothstep(0.28, 0.74, nMacro * 0.6 + nDetail * 0.35 + clamp((vWorldY - 3.0) * 0.012, 0.0, 0.32));
+vec3 grassCol = mix(uGrassColor, uDryGrassColor, dryMix) * (groundTex * 1.45);
+
+// Earthy dirt on intermediate slopes and dry scrub patches
+float dirtSlope = smoothstep(DIRT_SLOPE_MIN, DIRT_SLOPE_MAX, vSlope + (nDetail - 0.5) * 0.14);
+float dirtPatch = smoothstep(0.58, 0.84, nMacro * 0.48 + nDetail * 0.52);
+float dirtW = clamp(max(dirtSlope * 0.85, dirtPatch * 0.52), 0.0, 1.0);
+vec3 dirtCol = uDirtColor * (dirtTex * 1.5);
+vec3 splat = mix(grassCol, dirtCol, dirtW);
+
+// Coastal sand / shingle band near sea level on gentler slopes
+float shoreW = (1.0 - smoothstep(SEA_LEVEL_M + 0.3, SEA_LEVEL_M + 3.4, vWorldY)) * clamp(1.0 - vSlope * 1.5, 0.0, 1.0);
+splat = mix(splat, uSandColor * (dirtTex * 1.4), clamp(shoreW, 0.0, 1.0));
+
+// Cliff & hillside rock (coastal cliffs expose stratified dark rock at steeper breaks)
+float rStart = mix(ROCK_SLOPE_START, CLIFF_ROCK_START, vCoastCliff);
+float rFull = mix(ROCK_SLOPE_FULL, CLIFF_ROCK_FULL, vCoastCliff);
+float rockW = smoothstep(rStart, rFull, vSlope + (nDetail - 0.5) * 0.12 + vCoastCliff * 0.08);
+float strata = 0.85 + 0.15 * sin(vWorldY * 1.35 + nDetail * 4.8);
+vec3 rockTint = mix(uRockColor, uCliffRockColor, vCoastCliff) * strata;
+vec3 rockLayer = rockTint * (rockTex * 1.6);
+splat = mix(splat, rockLayer, rockW);
+
+// Broad macro albedo variation across hills so terrain never looks uniform
+float macroTone = 1.0 + (nMacro - 0.5) * 2.0 * MACRO_STRENGTH;
+diffuseColor.rgb *= splat * macroTone;
+#endif`,
         );
     };
+
     const terrain = new Mesh(geo, mat);
-    // Off-road ground skips shadow receiving: the car/rail shadows land on road and shoulders,
-    // and per-pixel PCF on the largest surface was the dominant fill cost.
     terrain.receiveShadow = false;
-    return terrain;
+
+    const grid: TerrainGrid = {
+      size,
+      segs,
+      cx: WORLD.terrainCentre.x,
+      cz: WORLD.terrainCentre.z,
+      heights,
+      normalsY,
+    };
+    return { mesh: terrain, grid };
+  }
+
+  /**
+   * Instanced coastal pines/cypresses (2 LOD tiers), Mediterranean bushes, and scattered rocks.
+   * Uses 5 InstancedMeshes total (< 15 draw calls), strictly >= 12 m from road and > seaLevel + 1 m.
+   */
+  private buildVegetationAndRocks(f: Frames, grid: TerrainGrid, tex: LoadedTextures): void {
+    const cx = WORLD.terrainCentre.x;
+    const cz = WORLD.terrainCentre.z;
+    const halfSpan = WORLD.terrainSize * 0.42;
+
+    interface Placement {
+      x: number;
+      y: number;
+      z: number;
+      rotY: number;
+      sx: number;
+      sy: number;
+      sz: number;
+      orderKey: number;
+      tintT: number;
+      isCypress: boolean;
+    }
+
+    const nearTrees: Placement[] = [];
+    const farTrees: Placement[] = [];
+    const bushes: Placement[] = [];
+    const rocks: Placement[] = [];
+
+    // 1. Collect deterministic tree candidates (near LOD + far LOD)
+    const treeStep = TERRAIN.treeGridStepM;
+    for (let gx = -halfSpan; gx <= halfSpan; gx += treeStep) {
+      for (let gz = -halfSpan; gz <= halfSpan; gz += treeStep) {
+        const ix = Math.round(gx / treeStep);
+        const iz = Math.round(gz / treeStep);
+        const jx = (hash2d(ix, iz, 101) - 0.5) * treeStep * 0.85;
+        const jz = (hash2d(ix, iz, 102) - 0.5) * treeStep * 0.85;
+        const x = cx + gx + jx;
+        const z = cz + gz + jz;
+
+        const grove = fbm2(x * 0.015 + 4.1, z * 0.015 - 2.3, 3);
+        if (grove < 0.46) continue;
+        if (hash2d(ix, iz, 103) > (grove - 0.42) * 1.45) continue;
+
+        const sample = sampleTerrainGrid(grid, x, z);
+        if (!sample) continue;
+        if (sample.y < WORLD.seaLevel + TERRAIN.vegMinSeaClearance) continue;
+        if (sample.slope > TERRAIN.treeMaxSlope) continue;
+
+        const roadDist = minDistToRoad(f, x, z);
+        if (roadDist < TERRAIN.vegMinRoadDist) continue;
+        if (roadDist > TERRAIN.farTreeRangeM) continue;
+
+        const isCypress = hash2d(ix, iz, 104) > 0.62;
+        const baseScale = 0.78 + hash2d(ix, iz, 105) * 0.62;
+        const sx = isCypress ? baseScale * 0.52 : baseScale * 1.05;
+        const sy = isCypress ? baseScale * 1.45 : baseScale * 0.95;
+        const p: Placement = {
+          x,
+          y: sample.y - 0.25,
+          z,
+          rotY: hash2d(ix, iz, 106) * Math.PI * 2,
+          sx,
+          sy,
+          sz: sx,
+          orderKey: hash2d(ix, iz, 107),
+          tintT: hash2d(ix, iz, 108),
+          isCypress,
+        };
+        if (roadDist <= TERRAIN.nearTreeRangeM) {
+          nearTrees.push(p);
+        } else {
+          farTrees.push(p);
+        }
+      }
+    }
+
+    // 2. Collect deterministic Mediterranean scrub bushes
+    const bushStep = TERRAIN.bushGridStepM;
+    for (let gx = -halfSpan * 0.82; gx <= halfSpan * 0.82; gx += bushStep) {
+      for (let gz = -halfSpan * 0.82; gz <= halfSpan * 0.82; gz += bushStep) {
+        const ix = Math.round(gx / bushStep);
+        const iz = Math.round(gz / bushStep);
+        const x = cx + gx + (hash2d(ix, iz, 201) - 0.5) * bushStep * 0.85;
+        const z = cz + gz + (hash2d(ix, iz, 202) - 0.5) * bushStep * 0.85;
+
+        const patch = fbm2(x * 0.022 - 7.3, z * 0.022 + 3.9, 3);
+        if (patch < 0.44 || hash2d(ix, iz, 203) > 0.52) continue;
+
+        const sample = sampleTerrainGrid(grid, x, z);
+        if (!sample) continue;
+        if (sample.y < WORLD.seaLevel + TERRAIN.vegMinSeaClearance) continue;
+        if (sample.slope > TERRAIN.bushMaxSlope) continue;
+
+        const roadDist = minDistToRoad(f, x, z);
+        if (roadDist < TERRAIN.vegMinRoadDist || roadDist > 260) continue;
+
+        const s = 0.75 + hash2d(ix, iz, 204) * 1.15;
+        bushes.push({
+          x,
+          y: sample.y + 0.15 * s,
+          z,
+          rotY: hash2d(ix, iz, 205) * Math.PI * 2,
+          sx: s * (0.9 + hash2d(ix, iz, 206) * 0.4),
+          sy: s * (0.65 + hash2d(ix, iz, 207) * 0.35),
+          sz: s * (0.9 + hash2d(ix, iz, 208) * 0.4),
+          orderKey: hash2d(ix, iz, 209),
+          tintT: hash2d(ix, iz, 210),
+          isCypress: false,
+        });
+      }
+    }
+
+    // 3. Collect deterministic scattered boulders & coastal rocks
+    const rockStep = TERRAIN.rockGridStepM;
+    for (let gx = -halfSpan * 0.86; gx <= halfSpan * 0.86; gx += rockStep) {
+      for (let gz = -halfSpan * 0.86; gz <= halfSpan * 0.86; gz += rockStep) {
+        const ix = Math.round(gx / rockStep);
+        const iz = Math.round(gz / rockStep);
+        const x = cx + gx + (hash2d(ix, iz, 301) - 0.5) * rockStep * 0.85;
+        const z = cz + gz + (hash2d(ix, iz, 302) - 0.5) * rockStep * 0.85;
+
+        const sample = sampleTerrainGrid(grid, x, z);
+        if (!sample) continue;
+        if (sample.y < WORLD.seaLevel + TERRAIN.rockMinSeaClearance) continue;
+        if (sample.slope > TERRAIN.rockMaxSlope) continue;
+
+        const cDist = coastDistance(x, z);
+        const rockyBias = sample.slope > 0.15 || cDist < WORLD.cliffBandWidth * 1.4 ? 0.55 : 0.22;
+        if (hash2d(ix, iz, 303) > rockyBias) continue;
+
+        const roadDist = minDistToRoad(f, x, z);
+        if (roadDist < TERRAIN.vegMinRoadDist || roadDist > 340) continue;
+
+        const s = 0.65 + Math.pow(hash2d(ix, iz, 304), 1.6) * 2.1;
+        rocks.push({
+          x,
+          y: sample.y + s * 0.18,
+          z,
+          rotY: hash2d(ix, iz, 305) * Math.PI * 2,
+          sx: s * (0.85 + hash2d(ix, iz, 306) * 0.5),
+          sy: s * (0.55 + hash2d(ix, iz, 307) * 0.45),
+          sz: s * (0.85 + hash2d(ix, iz, 308) * 0.5),
+          orderKey: hash2d(ix, iz, 309),
+          tintT: hash2d(ix, iz, 310),
+          isCypress: false,
+        });
+      }
+    }
+
+    // Sort by deterministic hash order so quality density thinning stays spatially uniform.
+    nearTrees.sort((a, b) => a.orderKey - b.orderKey);
+    farTrees.sort((a, b) => a.orderKey - b.orderKey);
+    bushes.sort((a, b) => a.orderKey - b.orderKey);
+    rocks.sort((a, b) => a.orderKey - b.orderKey);
+
+    const nearSel = nearTrees.slice(0, TERRAIN.nearTreeCount);
+    const farSel = farTrees.slice(0, TERRAIN.farTreeCount);
+    const bushSel = bushes.slice(0, TERRAIN.bushCount);
+    const rockSel = rocks.slice(0, TERRAIN.rockCount);
+
+    const mtx = new Matrix4();
+    const quat = new Quaternion();
+    const up = new Vector3(0, 1, 0);
+    const pos = new Vector3();
+    const scl = new Vector3();
+    const colA = new Color();
+    const colB = new Color();
+    const colC = new Color();
+    const tmpCol = new Color();
+
+    // Near LOD trees: trunks + 3-tier crowns (2 draw calls)
+    if (nearSel.length > 0) {
+      const trunkGeo = new CylinderGeometry(0.14, 0.24, 2.0, 6);
+      trunkGeo.translate(0, 0.85, 0);
+      const trunkMat = new MeshLambertMaterial({ color: TERRAIN.trunkColor });
+      const trunkMesh = new InstancedMesh(trunkGeo, trunkMat, nearSel.length);
+
+      const crownGeo = buildPineCrownGeometry();
+      const crownMat = new MeshLambertMaterial({ color: 0xffffff });
+      const crownMesh = new InstancedMesh(crownGeo, crownMat, nearSel.length);
+
+      colA.setHex(TERRAIN.pineColorA);
+      colB.setHex(TERRAIN.pineColorB);
+      colC.setHex(TERRAIN.cypressColor);
+
+      for (let i = 0; i < nearSel.length; i++) {
+        const p = nearSel[i]!;
+        quat.setFromAxisAngle(up, p.rotY);
+        pos.set(p.x, p.y, p.z);
+        scl.set(p.sx, p.sy, p.sz);
+        mtx.compose(pos, quat, scl);
+        trunkMesh.setMatrixAt(i, mtx);
+        crownMesh.setMatrixAt(i, mtx);
+
+        if (p.isCypress) {
+          tmpCol.copy(colC).lerp(colA, p.tintT * 0.35);
+        } else {
+          tmpCol.copy(colA).lerp(colB, p.tintT);
+        }
+        crownMesh.setColorAt(i, tmpCol);
+      }
+      trunkMesh.instanceMatrix.needsUpdate = true;
+      crownMesh.instanceMatrix.needsUpdate = true;
+      if (crownMesh.instanceColor) crownMesh.instanceColor.needsUpdate = true;
+      trunkMesh.castShadow = true;
+      crownMesh.castShadow = true;
+      this.group.add(trunkMesh, crownMesh);
+      this.vegLayers.push(
+        { mesh: trunkMesh, fullCount: nearSel.length },
+        { mesh: crownMesh, fullCount: nearSel.length },
+      );
+    }
+
+    // Far LOD trees: single low-poly cone silhouettes (1 draw call)
+    if (farSel.length > 0) {
+      const lodGeo = new ConeGeometry(1.35, 5.8, 5, 1);
+      lodGeo.translate(0, 2.8, 0);
+      const lodMat = new MeshLambertMaterial({ color: 0xffffff });
+      const lodMesh = new InstancedMesh(lodGeo, lodMat, farSel.length);
+
+      colA.setHex(TERRAIN.pineColorA);
+      colB.setHex(TERRAIN.pineColorB);
+      colC.setHex(TERRAIN.cypressColor);
+
+      for (let i = 0; i < farSel.length; i++) {
+        const p = farSel[i]!;
+        quat.setFromAxisAngle(up, p.rotY);
+        pos.set(p.x, p.y, p.z);
+        scl.set(p.sx, p.sy, p.sz);
+        mtx.compose(pos, quat, scl);
+        lodMesh.setMatrixAt(i, mtx);
+        tmpCol.copy(p.isCypress ? colC : colA).lerp(colB, p.tintT * 0.55);
+        lodMesh.setColorAt(i, tmpCol);
+      }
+      lodMesh.instanceMatrix.needsUpdate = true;
+      if (lodMesh.instanceColor) lodMesh.instanceColor.needsUpdate = true;
+      this.group.add(lodMesh);
+      this.vegLayers.push({ mesh: lodMesh, fullCount: farSel.length });
+    }
+
+    // Scrub bushes (1 draw call)
+    if (bushSel.length > 0) {
+      const bushGeo = buildJitteredBlobGeometry(0.95, 1, 0.72, 0.36, 401);
+      const bushMat = new MeshLambertMaterial({ color: 0xffffff });
+      const bushMesh = new InstancedMesh(bushGeo, bushMat, bushSel.length);
+
+      colA.setHex(TERRAIN.bushColorA);
+      colB.setHex(TERRAIN.bushColorB);
+
+      for (let i = 0; i < bushSel.length; i++) {
+        const p = bushSel[i]!;
+        quat.setFromAxisAngle(up, p.rotY);
+        pos.set(p.x, p.y, p.z);
+        scl.set(p.sx, p.sy, p.sz);
+        mtx.compose(pos, quat, scl);
+        bushMesh.setMatrixAt(i, mtx);
+        tmpCol.copy(colA).lerp(colB, p.tintT);
+        bushMesh.setColorAt(i, tmpCol);
+      }
+      bushMesh.instanceMatrix.needsUpdate = true;
+      if (bushMesh.instanceColor) bushMesh.instanceColor.needsUpdate = true;
+      this.group.add(bushMesh);
+      this.vegLayers.push({ mesh: bushMesh, fullCount: bushSel.length });
+    }
+
+    // Scattered rocks / coastal boulders (1 draw call)
+    if (rockSel.length > 0) {
+      const rockGeo = buildJitteredBlobGeometry(1.0, 1, 0.76, 0.42, 501);
+      const rockMat = new MeshStandardMaterial({
+        map: tex.rockCliffAlbedo,
+        roughness: 0.92,
+        metalness: 0.0,
+      });
+      const rockMesh = new InstancedMesh(rockGeo, rockMat, rockSel.length);
+
+      colA.setHex(TERRAIN.boulderColorA);
+      colB.setHex(TERRAIN.boulderColorB);
+
+      for (let i = 0; i < rockSel.length; i++) {
+        const p = rockSel[i]!;
+        quat.setFromAxisAngle(up, p.rotY);
+        pos.set(p.x, p.y, p.z);
+        scl.set(p.sx, p.sy, p.sz);
+        mtx.compose(pos, quat, scl);
+        rockMesh.setMatrixAt(i, mtx);
+        tmpCol.copy(colA).lerp(colB, p.tintT);
+        rockMesh.setColorAt(i, tmpCol);
+      }
+      rockMesh.instanceMatrix.needsUpdate = true;
+      if (rockMesh.instanceColor) rockMesh.instanceColor.needsUpdate = true;
+      this.group.add(rockMesh);
+      this.vegLayers.push({ mesh: rockMesh, fullCount: rockSel.length });
+    }
   }
 
   /** Pre-hazed mountain silhouettes on the inland horizon; open toward the sea. */
@@ -510,6 +1225,7 @@ export class TrackBuilder {
     geo.setIndex(idx);
     const m = new Mesh(geo, new MeshBasicMaterial({ vertexColors: true, fog: false, side: DoubleSide }));
     m.renderOrder = -1;
+    m.userData.skipAO = true;
     return m;
   }
 }

@@ -146,18 +146,7 @@ function createSky(): HTMLCanvasElement {
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, w, h);
   }
-  // Soft high cirrus streaks.
-  ctx.globalAlpha = 0.12;
-  for (let i = 0; i < 26; i++) {
-    const x = hash2(i, 1, 41) * w;
-    const y = (0.36 + hash2(i, 2, 41) * 0.08) * h;
-    const len = 120 + hash2(i, 3, 41) * 380;
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.ellipse(x, y, len, 2 + hash2(i, 4, 41) * 4, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
+  // Clean gradient + solar scattering glow (clouds are rendered in 3D without equirect distortion).
   return canvas;
 }
 

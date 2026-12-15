@@ -11,7 +11,7 @@ async function boot(): Promise<void> {
   console.info('[Autospiel] texture sources', sources);
   (window as unknown as { __TEXTURE_SOURCES__: typeof sources }).__TEXTURE_SOURCES__ = sources;
 
-  const engine = new GameEngine(canvas, textures);
+  const engine = new GameEngine(canvas, textures, sources);
   // Expose for Playwright stress harness
   (window as unknown as { __AUTOSPIEL__: GameEngine }).__AUTOSPIEL__ = engine;
 

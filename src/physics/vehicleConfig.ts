@@ -31,12 +31,12 @@ export const VEHICLE = {
   cgHeight: 0.48,
   yawInertia: 2350,
   wheelRadius: 0.33,
-  dragCoeff: 0.32,
-  frontalArea: 2.1,
+  dragCoeff: 0.36,
+  frontalArea: 2.2,
   /** Aero downforce as ClA (m²) per axle — adds plant at speed. */
   downforceClAFront: 0.12,
   downforceClARear: 0.16,
-  rollingResistance: 0.013,
+  rollingResistance: 0.014,
   /** Collision footprint relative to CG (m). */
   collisionFront: 2.15,
   collisionRear: 1.4,
@@ -76,20 +76,20 @@ export const STEERING = {
 export const PEDALS = {
   throttleRise: 7.0,
   throttleFall: 10.0,
-  brakeRise: 4.0,
+  brakeRise: 6.0,
   brakeFall: 9.0,
   /** Brake force = pedal^exponent × max → soft initial bite, strong at full travel. */
-  brakeCurveExponent: 1.5,
+  brakeCurveExponent: 1.35,
   handbrakeRise: 14.0,
   handbrakeFall: 5.0,
 } as const;
 
 export const BRAKES = {
   /** Total foot-brake demand at full pedal, as a multiple of m·g (ABS caps actual decel). */
-  maxForceG: 1.12,
+  maxForceG: 1.03,
   frontBias: 0.66,
   /** ABS: fraction of each wheel's longitudinal capacity the foot brake may use. */
-  absFrontLimit: 0.94,
+  absFrontLimit: 0.92,
   /** Rear foot brake only uses grip left over after lateral demand (stability: understeer, not spin). */
   absRearLimit: 0.85,
   /** Handbrake: sliding longitudinal usage of rear capacity and remaining rear lateral grip. */
@@ -101,15 +101,15 @@ export const BRAKES = {
 
 /** Simplified Pacejka magic formula F = D·sin(C·atan(Bα − E(Bα − atan Bα))). */
 export const TIRE = {
-  front: { B: 9.5, C: 1.55, E: -0.5, mu: 1.22, peakSlipRad: 0.148 },
-  rear: { B: 9.0, C: 1.55, E: -0.4, mu: 1.24, peakSlipRad: 0.157 },
+  front: { B: 9.5, C: 1.55, E: -0.5, mu: 1.15, peakSlipRad: 0.148 },
+  rear: { B: 9.0, C: 1.55, E: -0.4, mu: 1.17, peakSlipRad: 0.157 },
   /** Past the peak the force never falls below this fraction of peak (sliding plateau). */
   slidePlateau: 0.72,
   /** Load sensitivity: μ_eff = μ·(Fz / loadRef)^(−loadSensitivity) → grip grows sub-linearly. */
   loadRefN: 3400,
   loadSensitivity: 0.1,
   /** Longitudinal capacity relative to lateral (friction ellipse aspect). */
-  longMuScale: 1.05,
+  longMuScale: 1.02,
   /** Slip-angle denominator floor (m/s) — acts as viscous lateral damping at walking speed. */
   slipVelocityFloor: 3.0,
   /** Friction ellipse never removes more than this share of lateral grip (no ice). */
@@ -126,10 +126,10 @@ export const TIRE = {
 
 /** Load transfer modelled as a spring/damper on the transferred acceleration (never instant). */
 export const WEIGHT_TRANSFER = {
-  longFreqHz: 1.6,
-  longDampingRatio: 0.55,
-  latFreqHz: 1.35,
-  latDampingRatio: 0.6,
+  longFreqHz: 1.7,
+  longDampingRatio: 0.65,
+  latFreqHz: 1.45,
+  latDampingRatio: 0.68,
   /** Clamp on the acceleration fed into the suspension springs (m/s²). */
   maxTransferAccel: 14,
   /** Share of lateral load transfer taken by the front axle (roll-stiffness distribution). */
@@ -137,20 +137,20 @@ export const WEIGHT_TRANSFER = {
   /** Never fully unload a wheel (fraction of its static load). */
   minWheelLoadFrac: 0.06,
   /** Body motion per g of filtered acceleration. */
-  pitchPerG: 0.034,
-  rollPerG: 0.062,
-  maxPitch: 0.07,
-  maxRoll: 0.09,
+  pitchPerG: 0.028,
+  rollPerG: 0.048,
+  maxPitch: 0.042,
+  maxRoll: 0.068,
 } as const;
 
-/** Torque (Nm) vs normalized rpm 0..1 (idle → redline). */
+/** Torque (Nm) vs normalized rpm 0..1 (idle → redline) — ~265 kW peak sports coupe. */
 export const TORQUE_CURVE = [
-  { rpmNorm: 0.0, torque: 190 },
-  { rpmNorm: 0.2, torque: 290 },
-  { rpmNorm: 0.45, torque: 385 },
-  { rpmNorm: 0.7, torque: 420 },
-  { rpmNorm: 0.86, torque: 400 },
-  { rpmNorm: 1.0, torque: 330 },
+  { rpmNorm: 0.0, torque: 165 },
+  { rpmNorm: 0.2, torque: 245 },
+  { rpmNorm: 0.45, torque: 330 },
+  { rpmNorm: 0.7, torque: 375 },
+  { rpmNorm: 0.86, torque: 365 },
+  { rpmNorm: 1.0, torque: 315 },
 ] as const;
 
 export const DRIVETRAIN = {
@@ -159,12 +159,12 @@ export const DRIVETRAIN = {
   /** Rev limiter: torque cut duration and needle dip per bounce. */
   limiterCutTime: 0.07,
   limiterDropRpm: 320,
-  finalDrive: 3.7,
-  /** Index 0 unused (neutral); 1..6 forward gears. */
-  gearRatios: [0, 3.6, 2.35, 1.72, 1.32, 1.06, 0.86] as const,
+  finalDrive: 3.9,
+  /** Index 0 unused (neutral); 1..6 forward gears (6th tops near redline at drag-limited vMax). */
+  gearRatios: [0, 3.25, 2.18, 1.6, 1.25, 1.02, 0.86] as const,
   topGear: 6,
   reverseRatio: 3.4,
-  driveEfficiency: 0.88,
+  driveEfficiency: 0.86,
   /** Auto box thresholds. */
   autoUpshiftRpm: 6850,
   autoDownshiftRpm: 2700,
@@ -466,15 +466,15 @@ export const WORLD = {
   skyHorizon: '#e7d6b6',
   skyGround: '#7d816c',
   sunDirection: { x: 0.55, y: 0.42, z: -0.72 },
-  sunColor: 0xffe2bc,
-  sunIntensity: 2.6,
-  hemiSky: 0xcfdcea,
-  hemiGround: 0x5a5a44,
-  hemiIntensity: 0.7,
-  envIntensity: 0.55,
-  fogColor: 0xd3cab4,
-  fogDensity: 0.0032,
-  exposure: 1.0,
+  sunColor: 0xffe4be,
+  sunIntensity: 3.0,
+  hemiSky: 0xc2d8ee,
+  hemiGround: 0x5d5440,
+  hemiIntensity: 0.65,
+  envIntensity: 0.65,
+  fogColor: 0xd6cdb8,
+  fogDensity: 0.0022,
+  exposure: 0.96,
   /** Shadow frustum follows the car, snapped to texels to stop edge crawl. */
   shadowMapSize: 2048,
   shadowHalfExtent: 38,
@@ -485,7 +485,9 @@ export const WORLD = {
   /** Texture tiling in metres per repeat. */
   asphaltTileM: 6,
   gravelTileM: 3,
-  groundTileM: 9,
+  groundTileM: 10,
+  dirtTileM: 7.5,
+  rockTileM: 15,
   /** Road markings (m). */
   edgeLineWidth: 0.14,
   edgeLineInset: 0.35,
@@ -520,41 +522,223 @@ export const WORLD = {
   coastHillFade: 110,
   seaLevel: -9,
   seabed: -22,
-  grassColor: 0x737a4c,
-  dryGrassColor: 0xa39266,
-  rockColor: 0x7b7266,
-  sandColor: 0xb7a682,
-  rockSlopeStart: 0.45,
-  rockSlopeFull: 0.85,
+  grassColor: 0x5c693c,
+  dryGrassColor: 0x9b8959,
+  dirtColor: 0x7d6b52,
+  rockColor: 0x6f685f,
+  cliffRockColor: 0x5b544c,
+  sandColor: 0xbba986,
+  rockSlopeStart: 0.24,
+  rockSlopeFull: 0.48,
+  cliffRockSlopeStart: 0.12,
+  cliffRockSlopeFull: 0.34,
+  cliffBandWidth: 34,
   /** Rock texture repeats relative to ground UVs (ground tiles every groundTileM). */
   rockUvScale: 0.55,
   /** Distant mountains (pre-hazed, unfogged silhouettes). */
   mountainRadius: 1150,
   mountainHeight: 260,
   mountainColor: 0x8d97a0,
-  waterColor: 0x355f6b,
+  waterColor: 0x0f3b4c,
   waterRoughness: 0.12,
   waterTileM: 14,
 } as const;
 
-/** Procedural hero car look (Phase 4 swaps in a Blender .glb). */
+/** Analytical Preetham Sky dome + soft coastal cumulus cloud billboards. */
+export const SKY = {
+  /** Sun elevation (deg above horizon) & azimuth (deg, +Z=0, +X=90, matches WORLD.sunDirection). */
+  sunElevationDeg: 24.8,
+  sunAzimuthDeg: 142.6,
+  turbidity: 4.5,
+  rayleigh: 1.55,
+  mieCoefficient: 0.0045,
+  mieDirectionalG: 0.82,
+  skyScale: 45000,
+  envSkyScale: 100,
+  envBlur: 0.02,
+  /** Soft cumulus cloud billboards placed around upper dome (fogged naturally). */
+  cloudCount: 18,
+  cloudRadiusMin: 340,
+  cloudRadiusMax: 560,
+  cloudAltMin: 120,
+  cloudAltMax: 235,
+  cloudWidthMin: 115,
+  cloudWidthMax: 240,
+  cloudHeightRatio: 0.36,
+  cloudOpacity: 0.78,
+  cloudDriftSpeed: 1.6,
+  cloudTopColor: '#fff9ef',
+  cloudMidColor: '#eae6de',
+  cloudBaseColor: '#aeb5bf',
+} as const;
+
+/** Coastal ocean water tuning (reflective Water on high, Fresnel physical material on low). */
+export const WATER = {
+  planeSize: 6000,
+  deepColor: 0x0e3748,
+  fresnelColor: 0x1e4c5c,
+  fresnelRoughness: 0.11,
+  fresnelMetalness: 0.06,
+  fresnelClearcoat: 0.85,
+  fresnelClearcoatRoughness: 0.08,
+  fresnelEnvIntensity: 1.25,
+  fresnelNormalScale: 0.42,
+  fresnelDriftX: 0.004,
+  fresnelDriftY: 0.0025,
+  reflectiveSize: 2.8,
+  distortionScale: 2.1,
+  timeScale: 0.55,
+} as const;
+
+/** Terrain detail, anti-tiling splats, road wear, and instanced coastal vegetation/rocks. */
+export const TERRAIN = {
+  macroColorScale: 0.0085,
+  detailNoiseScale: 0.042,
+  macroColorStrength: 0.14,
+  antiTileScale: 0.618,
+  dirtSlopeMin: 0.1,
+  dirtSlopeMax: 0.36,
+  /** Road wear shader: tyre-polish wheel tracks + sparse bitumen repair patches. */
+  laneCenterOffset: 2.35,
+  wheelTrackHalfSpan: 0.78,
+  wheelTrackWidth: 0.44,
+  wheelTrackDarken: 0.17,
+  wheelTrackRoughnessScale: 0.78,
+  patchBlockLengthM: 24,
+  patchProbability: 0.16,
+  patchDarken: 0.15,
+  edgeDustWidth: 0.75,
+  edgeDustStrength: 0.24,
+  edgeDustColor: 0x9b8c72,
+  /** Instanced vegetation & scattered rocks (strictly >= 12 m from road, > seaLevel + 1 m). */
+  vegMinRoadDist: 13.5,
+  vegMinSeaClearance: 2.2,
+  rockMinSeaClearance: 1.2,
+  treeMaxSlope: 0.24,
+  bushMaxSlope: 0.32,
+  rockMaxSlope: 0.48,
+  nearTreeRangeM: 175,
+  farTreeRangeM: 460,
+  nearTreeCount: 220,
+  farTreeCount: 220,
+  bushCount: 280,
+  rockCount: 240,
+  treeGridStepM: 14,
+  bushGridStepM: 13,
+  rockGridStepM: 16,
+  trunkColor: 0x524031,
+  pineColorA: 0x3b4d2c,
+  pineColorB: 0x4c5d36,
+  cypressColor: 0x2f4328,
+  bushColorA: 0x57633b,
+  bushColorB: 0x747748,
+  boulderColorA: 0x766e64,
+  boulderColorB: 0x8f8578,
+} as const;
+
+/** Post-processing chain tuning (EffectComposer: Render -> GTAO -> Bloom -> Output -> FXAA). */
+export const POSTFX = {
+  aoResolutionScale: 0.5,
+  aoBlendIntensity: 0.42,
+  aoRadius: 0.55,
+  aoDistanceExponent: 1.6,
+  aoThickness: 1.2,
+  aoDistanceFallOff: 0.85,
+  aoScale: 1.0,
+  aoSamples: 6,
+  aoDenoiseRings: 1,
+  aoDenoiseSamples: 8,
+  aoDenoiseRadius: 5,
+  bloomThreshold: 1.08,
+  bloomStrength: 0.22,
+  bloomRadius: 0.35,
+} as const;
+
+/** Procedural & GLB hero car look (shared PBR material palette applied by material name). */
 export const CAR_LOOK = {
+  glbPath: '/models/coupe.glb',
   paintColor: 0x6e1216,
-  paintMetalness: 0.55,
-  paintRoughness: 0.32,
+  paintMetalness: 0.58,
+  paintRoughness: 0.28,
+  paintEnvIntensity: 1.15,
   clearcoat: 1.0,
-  clearcoatRoughness: 0.06,
+  clearcoatRoughness: 0.05,
   bodyWidth: 1.8,
   cabinWidth: 1.42,
   bevel: 0.09,
-  rimColor: 0x2b2e31,
+  rimColor: 0x34383d,
+  rimMetalness: 0.82,
+  rimRoughness: 0.26,
+  chromeColor: 0xdce0e4,
+  chromeMetalness: 0.96,
+  chromeRoughness: 0.11,
+  chromeEnvIntensity: 1.3,
+  caliperColor: 0x9e1b14,
+  caliperMetalness: 0.4,
+  caliperRoughness: 0.34,
+  trimColor: 0x17191c,
+  trimMetalness: 0.15,
+  trimRoughness: 0.64,
   tyreColor: 0x161616,
-  glassColor: 0x14191d,
+  rubberRoughness: 0.9,
+  glassColor: 0x11171c,
+  glassMetalness: 0.1,
+  glassRoughness: 0.05,
+  glassEnvIntensity: 1.35,
   headlightColor: 0xfff1d6,
-  tailEmissive: 0xb01208,
+  headlightEmissiveIntensity: 1.1,
+  tailEmissive: 0xc21208,
+  tailIdleEmissive: 0.35,
+  tailBrakeEmissive: 2.6,
   shadowSize: { x: 2.4, z: 5.0 },
   shadowOpacity: 0.55,
 } as const;
+
+/** Quality presets (selectable via ?quality=low|high and cycled at runtime with 'O'). */
+export type QualityPresetId = 'low' | 'high';
+
+export interface QualityPreset {
+  readonly id: QualityPresetId;
+  readonly shadowMapSize: number;
+  readonly ssao: boolean;
+  readonly bloom: boolean;
+  readonly aa: boolean;
+  readonly vegetationDensity: number;
+  readonly waterType: 'fresnel' | 'reflective';
+  readonly waterTextureSize: number;
+  readonly maxPixelRatio: number;
+}
+
+export const QUALITY = {
+  defaultPreset: 'high' as QualityPresetId,
+  presets: {
+    low: {
+      id: 'low',
+      shadowMapSize: 1024,
+      ssao: false,
+      bloom: false,
+      aa: true,
+      vegetationDensity: 0.45,
+      waterType: 'fresnel',
+      waterTextureSize: 256,
+      maxPixelRatio: 1.25,
+    },
+    high: {
+      id: 'high',
+      shadowMapSize: 2048,
+      ssao: true,
+      bloom: true,
+      aa: true,
+      vegetationDensity: 1.0,
+      waterType: 'reflective',
+      waterTextureSize: 384,
+      maxPixelRatio: 1.75,
+    },
+  },
+} as const satisfies {
+  readonly defaultPreset: QualityPresetId;
+  readonly presets: Record<QualityPresetId, QualityPreset>;
+};
 
 /** Frame pacing: dynamic resolution keeps the sim near 60 FPS on weak GPUs. */
 export const PERF = {

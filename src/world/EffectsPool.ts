@@ -78,6 +78,8 @@ export class EffectsPool {
   private sparkCursor = 0;
 
   constructor(bus?: EventBus) {
+    // Transparent puffs, skid lines and sparks must not pollute AO depth/normal override passes.
+    this.group.userData.skipAO = true;
     const maxVerts = EFFECTS.maxSkidMarks * 2;
     this.skidPositions = new Float32Array(maxVerts * 3);
     this.skidGeo = new BufferGeometry();
